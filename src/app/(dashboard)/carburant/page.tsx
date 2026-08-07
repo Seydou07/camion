@@ -72,7 +72,7 @@ export default function CarburantPage() {
   const [selectedDossier, setSelectedDossier] = useState<Dossier | null>(null);
   const [isAddMovementModalOpen, setIsAddMovementModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
+     
   // Receipt-only upload (attach to existing movement)
   const [isAddRecuModalOpen, setIsAddRecuModalOpen] = useState(false);
   const [recuTargetMvtId, setRecuTargetMvtId] = useState<number | null>(null);
@@ -88,6 +88,7 @@ export default function CarburantPage() {
   const [typeOperation, setTypeOperation] = useState("DEPENSE");
   const [montant, setMontant] = useState("");
   const [commentaire, setCommentaire] = useState("");
+
   // Multi-receipts state
   const [receiptFiles, setReceiptFiles] = useState<File[]>([]);
   const [receiptPreviews, setReceiptPreviews] = useState<
@@ -239,6 +240,7 @@ export default function CarburantPage() {
     setIsSubmitting(true);
 
     try {
+
       // Send each receipt to the existing movement
       for (const r of recuOnlyPreviews) {
         const res = await fetch(
