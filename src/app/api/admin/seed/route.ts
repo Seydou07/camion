@@ -37,10 +37,19 @@ export async function POST(request: Request) {
     });
     console.log("Utilisateur admin créé.");
 
-    // 2. Chauffeurs depuis l'image
+    // 2. Chauffeurs depuis les données complètes
     const chauffeursData = [
       { nom: "Ouedraogo", prenom: "Justin Pinguedbamba", telephone: "76244609/58655334", numeroCnib: "8175449568", dateExpirationCnib: new Date("2032-10-17"), statut: "actif" },
-      { nom: "Haidara", prenom: "Aboucacar", telephone: "", numeroCnib: "", dateExpirationCnib: null, statut: "actif" },
+      { nom: "ILBOUDO", prenom: "P VICTOR", telephone: "74695758", numeroCnib: "B175449568", dateExpirationCnib: new Date("2032-10-17"), statut: "actif" },
+      { nom: "Ouedraogo", prenom: "Yahaya", telephone: "76300816/69932758", numeroCnib: "B15083852", dateExpirationCnib: new Date("2030-07-19"), statut: "actif" },
+      { nom: "Sinare", prenom: "Ousseni", telephone: "73345766/67300713", numeroCnib: "B16678978", dateExpirationCnib: new Date("2032-01-25"), statut: "actif" },
+      { nom: "Tiemtore", prenom: "Wahabo", telephone: "58920257", numeroCnib: "B19702295", dateExpirationCnib: new Date("2034-03-12"), statut: "actif" },
+      { nom: "Sore", prenom: "Adama", telephone: "54123455", numeroCnib: "", dateExpirationCnib: null, statut: "actif" },
+      { nom: "Haidara", prenom: "Aboucacar", telephone: "74421138", numeroCnib: "B10175444", dateExpirationCnib: new Date("2028-06-06"), statut: "actif" },
+      { nom: "Mamadou", prenom: "TRACTEUR", telephone: "57160343", numeroCnib: "", dateExpirationCnib: null, statut: "actif" },
+      { nom: "Mamadou", prenom: "PLATEAU", telephone: "57160343", numeroCnib: "", dateExpirationCnib: null, statut: "actif" },
+      { nom: "Compaore", prenom: "bernabe TRACTEUR", telephone: "79714854", numeroCnib: "B13376479", dateExpirationCnib: new Date("2030-11-24"), statut: "actif" },
+      { nom: "Compaore", prenom: "bernabe BENNE CLINKER", telephone: "79714854", numeroCnib: "B13376479", dateExpirationCnib: new Date("2030-11-24"), statut: "actif" },
     ];
 
     const chauffeurs = [];
@@ -73,10 +82,11 @@ export async function POST(request: Request) {
     }
     console.log("Seuils d'alerte par défaut insérés.");
 
-    // 4. Camions depuis l'image
+    // 4. Camions depuis les données complètes
     const camionsData = [
       {
         immatriculation: "7727 G8 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
         kilometrageActuel: 68184, kilometrageProchaineVidange: 73184,
         dateExpirationCarteGrise: new Date("2035-09-24"),
         dateDebutVisiteTechnique: new Date("2026-06-19"), prochaineVisite: new Date("2027-06-18"),
@@ -85,12 +95,103 @@ export async function POST(request: Request) {
         capaciteTonnes: 20, statut: "en_service",
       },
       {
+        immatriculation: "5677 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-18"),
+        dateDebutVisiteTechnique: new Date("2026-02-06"), prochaineVisite: new Date("2027-02-05"),
+        compagnieAssurance: "Sunu assurances", numeroPoliceAssurance: "N°0181837",
+        dateDebutAssurance: new Date("2026-02-10"), echeanceAssurance: new Date("2027-02-09"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "5648 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-18"),
+        dateDebutVisiteTechnique: new Date("2026-02-06"), prochaineVisite: new Date("2027-02-05"),
+        compagnieAssurance: "Sunu assurances", numeroPoliceAssurance: "N°0181838",
+        dateDebutAssurance: new Date("2026-02-10"), echeanceAssurance: new Date("2027-02-09"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "2627 H1 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-03-11"),
+        dateDebutVisiteTechnique: new Date("2026-02-26"), prochaineVisite: new Date("2027-02-25"),
+        compagnieAssurance: "Sunu assurances", numeroPoliceAssurance: "N°0188062",
+        dateDebutAssurance: new Date("2026-03-04"), echeanceAssurance: new Date("2027-03-03"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "4114 G9 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2035-12-01"),
+        dateDebutVisiteTechnique: new Date("2026-05-23"), prochaineVisite: new Date("2027-05-22"),
+        compagnieAssurance: "Sunu assurances", numeroPoliceAssurance: "10/0060925",
+        dateDebutAssurance: new Date("2026-05-23"), echeanceAssurance: new Date("2027-05-22"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "5646 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-18"),
+        dateDebutVisiteTechnique: new Date("2026-03-03"), prochaineVisite: new Date("2027-03-02"),
+        compagnieAssurance: "Sunu assurances", numeroPoliceAssurance: "",
+        dateDebutAssurance: new Date("2027-03-01"), echeanceAssurance: new Date("2027-03-02"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
         immatriculation: "6157 E2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
         kilometrageActuel: 0, kilometrageProchaineVidange: null,
         dateExpirationCarteGrise: new Date("2031-05-20"),
-        dateDebutVisiteTechnique: new Date("2026-06-16"), prochaineVisite: null,
-        compagnieAssurance: null, numeroPoliceAssurance: null,
-        dateDebutAssurance: null, echeanceAssurance: new Date("2027-05-12"),
+        dateDebutVisiteTechnique: new Date("2026-06-16"), prochaineVisite: new Date("2027-06-15"),
+        compagnieAssurance: "Raynal assurance", numeroPoliceAssurance: "209-20000469",
+        dateDebutAssurance: new Date("2026-06-16"), echeanceAssurance: new Date("2027-05-12"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "4394 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-11"),
+        dateDebutVisiteTechnique: new Date("2026-04-28"), prochaineVisite: new Date("2027-04-27"),
+        compagnieAssurance: "Raynal assurance", numeroPoliceAssurance: "209-20000469",
+        dateDebutAssurance: new Date("2026-05-13"), echeanceAssurance: new Date("2027-05-12"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "4387 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-11"),
+        dateDebutVisiteTechnique: new Date("2026-04-28"), prochaineVisite: new Date("2027-04-27"),
+        compagnieAssurance: "Raynal assurance", numeroPoliceAssurance: "209-20000469",
+        dateDebutAssurance: new Date("2026-05-13"), echeanceAssurance: new Date("2027-05-12"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "4459 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-11"),
+        dateDebutVisiteTechnique: new Date("2027-04-27"), prochaineVisite: new Date("2027-05-25"),
+        compagnieAssurance: "Raynal assurance", numeroPoliceAssurance: "209-20000469",
+        dateDebutAssurance: new Date("2026-05-13"), echeanceAssurance: new Date("2027-05-12"),
+        capaciteTonnes: 20, statut: "en_service",
+      },
+      {
+        immatriculation: "5987 H2 03", marque: "Non spécifié", modele: "Non spécifié",
+        dateMiseService: new Date("2024-01-01"),
+        kilometrageActuel: 0, kilometrageProchaineVidange: null,
+        dateExpirationCarteGrise: new Date("2036-05-19"),
+        dateDebutVisiteTechnique: new Date("2026-05-06"), prochaineVisite: new Date("2027-05-05"),
+        compagnieAssurance: "Raynal assurance", numeroPoliceAssurance: "209-20000469",
+        dateDebutAssurance: new Date("2026-05-13"), echeanceAssurance: new Date("2027-05-12"),
         capaciteTonnes: 20, statut: "en_service",
       },
     ];
@@ -120,9 +221,10 @@ export async function POST(request: Request) {
           carburant: "Diesel",
           transmission: "Manuelle",
           statut: c.statut,
+          dateMiseService: c.dateMiseService,
           chauffeurId: chauffeurs[i].id,
         },
-      });
+      } as any);
       camions.push(camion);
     }
     console.log(`${camions.length} camions créés avec les données de l'image.`);
