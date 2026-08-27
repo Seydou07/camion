@@ -47,6 +47,7 @@ model Camion {
   prochaineVisite       DateTime? @map("prochaine_visite")
   createdAt             DateTime  @default(now()) @map("created_at")
   chauffeurId           Int?      @unique @map("chauffeur_id")
+  apprentiId            Int?      @map("apprenti_id")
   kilometrageActuel     Int       @default(0) @map("kilometrage_actuel")
   annee                 Int?
   capaciteReservoir     Int?      @map("capacite_reservoir")
@@ -59,12 +60,18 @@ model Camion {
   notes                 String?   @db.Text
   numeroChassis         String?   @map("numero_chassis")
   numeroPoliceAssurance String?   @map("numero_police_assurance")
-  transmission          String?   @default("Manuelle")
+  transmission          String?    @default("Manuelle")
   dernierKilometrageVidange Int   @default(0) @map("dernier_kilometrage_vidange")
   budgetConsomme        Float     @default(0) @map("budget_consomme")
   budgetRestant         Float     @default(0) @map("budget_restant")
+  photo                 String?
+  dateDebutVisiteTechnique DateTime? @map("date_debut_visite_technique")
+  dateDebutAssurance    DateTime? @map("date_debut_assurance")
+  dateExpirationCarteGrise DateTime? @map("date_expiration_carte_grise")
+  kilometrageProchaineVidange Int? @map("kilometrage_prochaine_vidange")
 
-  chauffeur              Chauffeur?           @relation(fields: [chauffeurId], references: [id], onDelete: SetNull)
+  chauffeur              Chauffeur?           @relation("chauffeurTitulaire", fields: [chauffeurId], references: [id], onDelete: SetNull)
+  apprenti               Chauffeur?           @relation("apprenti", fields: [apprentiId], references: [id], onDelete: SetNull)
   carburants             Carburant[]
   reparations            Reparation[]
   maintenancesPlanifiees MaintenancePlanifiee[]
@@ -79,12 +86,15 @@ model Chauffeur {
   prenom       String?
   telephone    String?
   numeroPermis String?  @map("numero_permis")
+  numeroCnib   String?  @map("numero_cnib")
+  dateExpirationCnib DateTime? @map("date_expiration_cnib")
   statut       String   @default("actif")
   createdAt    DateTime @default(now()) @map("created_at")
 
-  camion      Camion?
-  carburants  Carburant[]
-  voyages     Voyage[]
+  camion         Camion?    @relation("chauffeurTitulaire")
+  camionsApprenti Camion[]   @relation("apprenti")
+  carburants     Carburant[]
+  voyages        Voyage[]
 
   @@map("chauffeurs")
 }
@@ -163,6 +173,16 @@ model Voyage {
   kilometrageDepart          Int        @map("kilometrage_depart")
   kilometrageArrivee         Int?       @map("kilometrage_arrivee")
   montantPrevisionCarburant  Float      @default(0) @map("montant_prevision_carburant")
+  typeCarburant              String?    @map("type_carburant")
+  litresDepart               Float?     @map("litres_depart")
+  prixLitre                  Float?     @map("prix_litre")
+  litresRestants             Float?     @map("litres_restants")
+  litresConsommes            Float?     @map("litres_consommes")
+  coutCarburantReel          Float?     @map("cout_carburant_reel")
+  coutPeages                 Float      @default(0) @map("cout_peages")
+  autresCouts                Float      @default(0) @map("autres_couts")
+  panneEnRoute               Boolean    @default(false) @map("panne_en_route")
+  notesRetour                String?    @db.Text @map("notes_retour")
   observations               String?    @db.Text @map("observations")
   statut                     String     @default("EN_COURS") @map("statut")
   destination                String
@@ -249,4 +269,29 @@ model ParametreGlobal {
   updatedAt        DateTime @updatedAt @map("updated_at")
 
   @@map("parametres_globaux")
+}
+
+model Document {
+  id             Int       @id @default(autoincrement())
+  nom            String
+  type           String // carte_grise, assurance, visite_technique, tvm, permis, cnib, visite_medicale, contrat, facture, fiche_voyage, autre...
+  categorie      String // vehicule | chauffeur | voyage | entreprise
+  entiteType     String    @default("GLOBAL") // CAMION | CHAUFFEUR | VOYAGE | GLOBAL
+  entiteId       Int?
+  reference      String?
+  dateExpiration DateTime? @map("date_expiration")
+  notes          String?   @db.Text
+  cheminFichier  String    @map("chemin_fichier")
+  nomFichier     String?   @map("nom_fichier")
+  mimeType       String?   @map("mime_type")
+  tailleOctets   Int?      @map("taille_octets")
+  statut         String    @default("actif") // actif | archive
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  @@index([entiteType, entiteId])
+  @@index([categorie])
+  @@index([statut])
+  @@index([dateExpiration])
+  @@map("documents")
 }
