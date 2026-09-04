@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
+import useSWR from "swr";
 import {
   Button,
   Input,
@@ -10,11 +12,39 @@ import {
   ConfirmModal,
   TableCard,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
+
+const ROLE_OPTIONS = [
+  { value: "admin", label: "Administrateur" },
+  { value: "gestionnaire", label: "Gestionnaire" },
+  { value: "utilisateur", label: "Utilisateur (lecture)" },
+];
+
+const ROLE_LABELS: Record<string, string> = {
+  admin: "Administrateur",
+  gestionnaire: "Gestionnaire",
+  utilisateur: "Utilisateur",
+  superadmin: "Administrateur",
+};
+
+const ROLE_COLORS: Record<string, string> = {
+  admin: "bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-300",
+  superadmin: "bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-300",
+  gestionnaire: "bg-fleet-blue/10 text-fleet-blue",
+  utilisateur: "bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400",
+};
 
 export default function UsersPage() {
-  const [users, setUsers] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: session } = useSession();
+  const isAdmin = (session?.user as any)?.role === "admin";
   const [search, setSearch] = useState("");
+
+  // Debounced search
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -40,26 +70,14 @@ export default function UsersPage() {
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  const fetchUsers = () => {
-    setLoading(true);
-    const query = new URLSearchParams();
-    if (search) query.append("search", search);
-
-    fetch(`/api/users?${query.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setUsers(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
-
-  useEffect(() => {
-    fetchUsers();
-  }, [search]);
+  const usersQuery = new URLSearchParams();
+  if (debouncedSearch) usersQuery.append("search", debouncedSearch);
+  const { data: usersData, isLoading: loading, mutate: mutateUsers } = useSWR<any[]>(
+    `/api/users?${usersQuery.toString()}`,
+    fetcher
+  );
+  const users = Array.isArray(usersData) ? usersData : [];
+  const fetchUsers = () => mutateUsers();
 
   const handleOpenAddModal = () => {
     setEditingUser(null);
@@ -236,12 +254,14 @@ export default function UsersPage() {
               />
             </div>
           </div>
+          {isAdmin && (
           <Button onClick={handleOpenAddModal} className="flex items-center gap-2 h-10 px-6 rounded-xl font-bold text-sm">
             <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
             </svg>
             Nouveau compte
           </Button>
+          )}
         </div>
 
         {/* Users grid */}
@@ -292,14 +312,8 @@ export default function UsersPage() {
                   </div>
 
                   {/* Role badge */}
-                  <span className={
-                      user.role === "superadmin" 
-                        ? "bg-purple-100 dark:bg-purple-950/30 text-purple-600 dark:text-purple-300 text-[10px] font-black px-3 py-1.5 rounded-xl uppercase" 
-                        : user.role === "admin"
-                          ? "bg-blue-100 dark:bg-blue-950/30 text-blue-600 dark:text-blue-300 text-[10px] font-black px-3 py-1.5 rounded-xl uppercase"
-                          : "bg-fleet-blue/10 text-fleet-blue text-[10px] font-black px-3 py-1.5 rounded-xl uppercase"
-                    }>
-                    {user.role === "superadmin" ? "Super Admin" : user.role === "admin" ? "Admin" : "Gestionnaire"}
+                  <span className={`${ROLE_COLORS[user.role] || ROLE_COLORS.gestionnaire} text-[10px] font-black px-3 py-1.5 rounded-xl uppercase`}>
+                    {ROLE_LABELS[user.role] || "Gestionnaire"}
                   </span>
                 </div>
 
@@ -313,6 +327,7 @@ export default function UsersPage() {
                   </div>
 
                   <div className="flex items-center gap-2">
+                    {isAdmin && (<>
                     <button
                       onClick={() => handleOpenPwdModal(user)}
                       className="flex-1 h-9 flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 hover:bg-fleet-blue/10 hover:border-fleet-blue/20 hover:text-fleet-blue text-slate-500 dark:text-slate-300 dark:text-slate-300 transition-all duration-300"
@@ -340,6 +355,7 @@ export default function UsersPage() {
                         <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 0 00-1-1h-4a1 0 00-1 1v3M4 7h16" />
                       </svg>
                     </button>
+                    </>)}
                   </div>
                 </div>
               </div>
@@ -347,21 +363,6 @@ export default function UsersPage() {
           </div>
         )}
       </TableCard>
-
-      {/* Security warning */}
-      <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-3xl p-6 flex items-start gap-4">
-        <div className="w-10 h-10 rounded-2xl bg-amber-100 dark:bg-amber-900/50 flex items-center justify-center text-amber-600 dark:text-amber-300 flex-shrink-0">
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z" />
-          </svg>
-        </div>
-        <div>
-          <h4 className="text-sm font-black text-amber-900 dark:text-amber-100 mb-1">Zone de sécurité critique</h4>
-          <p className="text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
-            Les actions de suppression sont irréversibles et affectent directement l'accès à l'application pour les utilisateurs concernés.
-          </p>
-        </div>
-      </div>
 
       {/* Add/Edit Modal */}
       <Modal
@@ -394,11 +395,7 @@ export default function UsersPage() {
               label="Rôle"
               value={role}
               onChange={setRole}
-              options={[
-                { value: "gestionnaire", label: "Gestionnaire" },
-                { value: "admin", label: "Admin" },
-                { value: "superadmin", label: "Super Admin" }
-              ]}
+              options={ROLE_OPTIONS}
             />
           </div>
           <div>

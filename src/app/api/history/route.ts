@@ -1,53 +1,54 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { hasRole } from "@/lib/rbac";
 
-// GET history logs
+const PAGE_SIZE = 50;
+
+// GET history logs (avec filtres et pagination serveur)
 export async function GET(request: NextRequest) {
   try {
+    const permitted = await hasRole(["admin", "gestionnaire"]);
+    if (!permitted.ok) {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(request.url);
-    const limit = searchParams.get("limit");
+    const entity = searchParams.get("entity");
+    const search = searchParams.get("search");
+    const page = Math.max(parseInt(searchParams.get("page") || "1"), 1);
 
-    const logs = await prisma.historyLog.findMany({
-      include: {
-        user: {
-          select: { id: true, name: true, email: true },
+    const where: Record<string, unknown> = {};
+    if (entity && entity !== "all") {
+      where.entity = entity;
+    }
+    if (search) {
+      where.OR = [
+        { details: { contains: search } },
+        { user: { name: { contains: search } } },
+        { action: { contains: search } },
+      ];
+    }
+
+    const [logs, total] = await Promise.all([
+      prisma.historyLog.findMany({
+        where,
+        include: {
+          user: {
+            select: { id: true, name: true, email: true },
+          },
         },
-      },
-      orderBy: { createdAt: "desc" },
-      take: limit ? parseInt(limit) : 100,
-    });
+        orderBy: { createdAt: "desc" },
+        skip: (page - 1) * PAGE_SIZE,
+        take: PAGE_SIZE,
+      }),
+      prisma.historyLog.count({ where }),
+    ]);
 
-    return NextResponse.json(logs);
+    return NextResponse.json({ logs, total, page, pageSize: PAGE_SIZE });
   } catch (error) {
     console.error("Erreur GET /api/history:", error);
     return NextResponse.json(
       { error: "Erreur lors de la récupération de l'historique" },
-      { status: 500 }
-    );
-  }
-}
-
-// POST history log (internal use)
-export async function POST(request: NextRequest) {
-  try {
-    const body = await request.json();
-    const { action, entity, entityId, details, userId } = body;
-
-    const log = await prisma.historyLog.create({
-      data: {
-        action,
-        entity,
-        entityId,
-        details,
-        userId,
-      },
-    });
-
-    return NextResponse.json(log);
-  } catch (error) {
-    console.error("Erreur POST /api/history:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création du log" },
       { status: 500 }
     );
   }

@@ -1,16 +1,26 @@
 import { NextResponse } from 'next/server';
-import { PrismaClient } from '@prisma/client';
 import bcrypt from 'bcryptjs';
-
-const prisma = new PrismaClient();
+import { prisma } from '@/lib/prisma';
+import { isAdmin } from '@/lib/rbac';
 
 export async function POST(request: Request) {
   try {
+    // Ce endpoint réinitialise TOUTE la base de données : réservé aux
+    // administrateurs déjà authentifiés ET protégé par un secret dédié
+    // (jamais codé en dur, jamais commité) pour l'amorçage initial.
+    const seedSecret = process.env.ADMIN_SEED_SECRET;
+    if (!seedSecret) {
+      return NextResponse.json(
+        { error: "Initialisation désactivée (ADMIN_SEED_SECRET non configuré)" },
+        { status: 404 }
+      );
+    }
+
+    const admin = await isAdmin();
     const { password } = await request.json();
 
-    // Vérification du mot de passe admin
-    if (password !== 'admin123') {
-      return NextResponse.json({ error: 'Mot de passe incorrect' }, { status: 401 });
+    if (!admin && password !== seedSecret) {
+      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
     }
 
     console.log("Nettoyage complet de la base de données...");
@@ -256,11 +266,9 @@ export async function POST(request: Request) {
 
   } catch (error) {
     console.error("Erreur lors du seed:", error);
-    return NextResponse.json({ 
+    return NextResponse.json({
       error: "Erreur lors de l'initialisation de la base de données",
       details: error instanceof Error ? error.message : "Erreur inconnue"
     }, { status: 500 });
-  } finally {
-    await prisma.$disconnect();
   }
 }

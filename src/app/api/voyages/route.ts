@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { validateBudgetCamion, recalculerBudgetCamion } from "@/lib/budget-server";
+import { logHistory } from "@/lib/history";
+import { validateBudgetCamion } from "@/lib/budget-server";
+import { canWrite } from "@/lib/rbac";
 
 export async function GET(request: NextRequest) {
   try {
@@ -51,6 +53,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     if (!body.camionId || !body.destination || !body.kilometrageDepart) {
@@ -65,8 +72,9 @@ export async function POST(request: NextRequest) {
     if (!camion) return NextResponse.json({ error: "Camion introuvable" }, { status: 404 });
 
     const montantPrevision = body.montantPrevisionCarburant ? parseFloat(body.montantPrevisionCarburant) : 0;
-    
-    // Valider le budget du véhicule
+
+    // Le budget prévisionnel est uniquement vérifié (réservé mentalement) mais NON déduit :
+    // seuls les coûts réels saisis à la clôture impactent le budget du véhicule.
     if (montantPrevision > 0) {
       const budgetCheck = await validateBudgetCamion(camionId, montantPrevision);
       if (!budgetCheck.ok) {
@@ -79,8 +87,10 @@ export async function POST(request: NextRequest) {
     const numeroVoyage = `VOY-${(count + 1).toString().padStart(4, "0")}`;
 
     const chauffeurId = body.chauffeurId ? parseInt(body.chauffeurId) : camion.chauffeurId;
+    const typeCarburant = body.typeCarburant || null;
 
-    // Création du voyage, du dossier carburant et du mouvement initial (PREVISION) en une transaction
+    // Création du voyage et du dossier carburant sans aucun mouvement :
+    // la consommation réelle est saisie à la clôture.
     const voyage = await prisma.$transaction(async (tx) => {
       const v = await tx.voyage.create({
         data: {
@@ -91,41 +101,35 @@ export async function POST(request: NextRequest) {
           kilometrageDepart: parseInt(body.kilometrageDepart),
           dateDebut: body.dateDebut ? new Date(body.dateDebut) : new Date(),
           montantPrevisionCarburant: montantPrevision,
+          typeCarburant,
           observations: body.observations || null,
           statut: "EN_COURS",
         },
       });
 
-      const carb = await tx.carburant.create({
+      await tx.carburant.create({
         data: {
           voyageId: v.id,
           camionId,
           chauffeurId,
           montantPrevision,
           totalComplements: 0,
-          totalDepenses: montantPrevision,
+          totalDepenses: 0,
           totalRecuValide: 0,
           statut: "EN_COURS",
         },
       });
 
-      if (montantPrevision > 0) {
-        await tx.mouvementCarburant.create({
-          data: {
-            carburantId: carb.id,
-            dateOperation: v.dateDebut,
-            typeOperation: "PREVISION",
-            montant: montantPrevision,
-            commentaire: "Plein initial de départ (prévision)",
-          },
-        });
-      }
+      // Mettre à jour le statut du camion → en attente
+      await tx.camion.update({
+        where: { id: camionId },
+        data: { statut: "en_attente" },
+      });
 
       return v;
     });
 
-    // Recalculer et mettre à jour le budget persistant du camion
-    await recalculerBudgetCamion(camionId);
+    await logHistory("create", "voyage", voyage.id, `Création du voyage ${voyage.numeroVoyage} vers ${voyage.destination}`);
 
     return NextResponse.json(voyage, { status: 201 });
   } catch (error) {

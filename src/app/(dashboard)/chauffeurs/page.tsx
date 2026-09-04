@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
+import useSWR from "swr";
 import {
   Button,
   Input,
@@ -14,13 +16,18 @@ import {
   TableCard,
   Pagination,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 
 export default function ChauffeursPage() {
-  const [chauffeurs, setChauffeurs] = useState<any[]>([]);
-  const [camions, setCamions] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterStatut, setFilterStatut] = useState("tous");
+
+  // Debounced search
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Form Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -47,45 +54,31 @@ export default function ChauffeursPage() {
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
 
-  const fetchChauffeurs = () => {
-    setLoading(true);
-    const query = new URLSearchParams();
-    if (search) query.append("search", search);
-    if (filterStatut && filterStatut !== "tous") query.append("statut", filterStatut);
+  const { data: session } = useSession();
+  const isEditor = (session?.user as any)?.role !== "utilisateur";
 
-    fetch(`/api/chauffeurs?${query.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setChauffeurs(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
+  const chauffeursQuery = new URLSearchParams();
+  if (debouncedSearch) chauffeursQuery.append("search", debouncedSearch);
+  if (filterStatut && filterStatut !== "tous") chauffeursQuery.append("statut", filterStatut);
+  const chauffeursUrl = `/api/chauffeurs?${chauffeursQuery.toString()}`;
 
-  const fetchCamions = () => {
-    fetch("/api/camions")
-      .then((res) => res.json())
-      .then((data) => setCamions(Array.isArray(data) ? data : []))
-      .catch((err) => console.error(err));
-  };
+  const { data: chauffeursData, isLoading: loading, mutate: mutateChauffeurs } = useSWR<any[]>(chauffeursUrl, fetcher);
+  const chauffeurs = Array.isArray(chauffeursData) ? chauffeursData : [];
+  const fetchChauffeurs = () => mutateChauffeurs();
+
+  const { data: camionsData, mutate: mutateCamions } = useSWR<any[]>("/api/camions", fetcher);
+  const camions = Array.isArray(camionsData) ? camionsData : [];
+  const fetchCamions = () => mutateCamions();
 
   useEffect(() => {
     setCurrentPage(1);
-    fetchChauffeurs();
-  }, [search, filterStatut]);
+  }, [debouncedSearch, filterStatut]);
 
   const totalPages = Math.ceil(chauffeurs.length / pageSize);
   const paginatedChauffeurs = chauffeurs.slice(
     (currentPage - 1) * pageSize,
     currentPage * pageSize
   );
-
-  useEffect(() => {
-    fetchCamions();
-  }, []);
 
   const handleOpenAddModal = () => {
     setEditingChauffeur(null);
@@ -229,7 +222,7 @@ export default function ChauffeursPage() {
       key: "statut",
       header: "Statut",
       render: (item: any) => (
-        <span className={`text-[9px] font-black uppercase px-2 py-1 rounded-md border ${
+        <span className={`text-[9px] font-bold uppercase px-2 py-1 rounded-md border ${
           item.statut === "actif" 
             ? "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border-green-200 dark:border-green-900/50" 
             : "bg-gray-50 dark:bg-gray-950/30 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-900/50"
@@ -242,7 +235,7 @@ export default function ChauffeursPage() {
       key: "camion",
       header: "Véhicule Assigné",
       render: (item: any) => item.camion ? (
-        <span className="font-black text-fleet-blue bg-fleet-blue/10 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-fleet-blue/20">
+        <span className="font-bold text-fleet-blue bg-fleet-blue/10 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-fleet-blue/20">
           {item.camion.immatriculation}
         </span>
       ) : (
@@ -301,9 +294,9 @@ export default function ChauffeursPage() {
                 <button
                   key={btn.value}
                   onClick={() => setFilterStatut(btn.value)}
-                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-colors flex-shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wide transition-colors flex-shrink-0 ${
                     filterStatut === btn.value
-                      ? "bg-fleet-blue text-white shadow-lg shadow-fleet-blue/20"
+                      ? "bg-fleet-blue text-white"
                       : "bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                   }`}
                 >
@@ -312,12 +305,14 @@ export default function ChauffeursPage() {
               ))}
             </div>
           </div>
-          <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 shadow-xl shadow-fleet-blue/20 transition-all font-black text-xs uppercase tracking-widest shrink-0 rounded-xl">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            Nouveau Chauffeur
-          </Button>
+          {isEditor && (
+            <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 transition-all font-bold text-xs uppercase tracking-wide shrink-0 rounded-xl">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              Nouveau Chauffeur
+            </Button>
+          )}
         </div>
         
         {loading ? (

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { logHistory, checkRole } from "@/lib/history";
+import { canWrite } from "@/lib/rbac";
 
 // GET /api/chauffeurs - Liste tous les chauffeurs
 export async function GET(request: NextRequest) {
@@ -50,6 +51,11 @@ export async function GET(request: NextRequest) {
 // POST /api/chauffeurs - Créer un chauffeur
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { authorized } = await checkRole();
     if (!authorized) {
       return NextResponse.json(

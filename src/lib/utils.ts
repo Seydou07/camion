@@ -15,15 +15,16 @@ export function formatMontant(montant: number): string {
   }).format(montant) + " F";
 }
 
-/** Formate un montant de manière abrégée (ex: 1.2 M F, 15 k F) */
+/** Formate un montant de manière abrégée (ex: 1,2 M F, 15 k F) */
 export function formatMontantAbrege(montant: number): string {
+  const nf = new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 0 });
   if (montant >= 1000000) {
-    return (montant / 1000000).toFixed(1) + " M F";
+    return new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 }).format(montant / 1000000) + " M F";
   }
   if (montant >= 1000) {
-    return (montant / 1000).toFixed(0) + " k F";
+    return nf.format(montant / 1000) + " k F";
   }
-  return montant + " F";
+  return nf.format(montant) + " F";
 }
 
 /** Formate une date en français (JJ/MM/AAAA) */

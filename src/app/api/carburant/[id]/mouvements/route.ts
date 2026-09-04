@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
 import { validateBudgetCamion, recalculerBudgetCamion } from "@/lib/budget-server";
+import { canWrite } from "@/lib/rbac";
 
 function toNumber(value: unknown) {
   if (value === null || value === undefined || value === "") return null;
@@ -25,6 +27,11 @@ export async function POST(
 ) {
   const { id: idParam } = await params;
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const carburantId = parseInt(idParam);
     if (isNaN(carburantId)) {
       return NextResponse.json({ error: "ID de dossier invalide" }, { status: 400 });
@@ -187,6 +194,13 @@ export async function POST(
 
     // 4. Recalculer le budget du camion (hors transaction pour éviter les verrous longs)
     await recalculerBudgetCamion(dossier.camionId);
+
+    await logHistory(
+      "create",
+      "carburant",
+      carburantId,
+      `${typeOperation === "COMPLEMENT" ? "Complément" : "Dépense"} carburant de ${montantFloat} F (camion ${dossier.camion?.immatriculation || ""})`
+    );
 
     return NextResponse.json(resultat, { status: 201 });
   } catch (error) {

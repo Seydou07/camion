@@ -12,12 +12,18 @@ import {
   getBudgetConsommeCamion,
   validateBudgetCamion,
 } from "@/lib/budget-server";
+import { canWrite } from "@/lib/rbac";
 
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { id: idParam } = await params;
     const id = parseInt(idParam);
     const body = await request.json();

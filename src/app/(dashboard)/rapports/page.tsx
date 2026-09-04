@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import useSWR from "swr";
 import {
   Card,
   Select,
@@ -8,6 +9,7 @@ import {
   StatCard,
   Toast,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 import { formatMontant, moisFrancais } from "@/lib/utils";
 import {
   BarChart,
@@ -27,10 +29,71 @@ import {
 
 const COLORS = ["#0EA5E9", "#EF4444", "#F59E0B", "#8B5CF6", "#10B981"];
 
+interface CamionOption {
+  id: number;
+  immatriculation: string;
+}
+
+interface EvolutionMois {
+  name: string;
+  Carburant: number;
+  Maintenance: number;
+}
+
+interface ComparatifCamion {
+  id: number;
+  immatriculation: string;
+  chauffeurNom: string;
+  kilometrage: number;
+  carburant: number;
+  litres: number;
+  reparation: number;
+  coutTotal: number;
+  consoMoyenne: number;
+}
+
+interface RepartitionCharge {
+  name: string;
+  value: number;
+}
+
+interface BudgetVehicule {
+  immatriculation: string;
+  dotation: number;
+  consomme: number;
+}
+
+interface FrequenceCarburantMois {
+  name: string;
+  pleins: number;
+  litres: number;
+  montant: number;
+}
+
+interface FrequenceMaintenanceMois {
+  name: string;
+  interventions: number;
+  montant: number;
+}
+
+interface RapportData {
+  coutCarburant: number;
+  coutReparations: number;
+  coutTotalExploitation: number;
+  totalCamions: number;
+  camionsEnService: number;
+  nbAlertesMaintenance: number;
+  dotationTotale: number;
+  evolutionMensuelle: EvolutionMois[];
+  comparatifCamions: ComparatifCamion[];
+  repartitionCharges: RepartitionCharge[];
+  frequenceCarburant: FrequenceCarburantMois[];
+  frequenceMaintenance: FrequenceMaintenanceMois[];
+  budgetParVehicule: BudgetVehicule[];
+  error?: string;
+}
+
 export default function RapportsPage() {
-  const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [camions, setCamions] = useState<any[]>([]);
   const [exporting, setExporting] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
@@ -74,52 +137,37 @@ export default function RapportsPage() {
     if (selectedCamionIds.length > 0) {
       query.append("camionIds", selectedCamionIds.join(","));
     }
+    const types = [];
+    if (reportTypes.carburant) types.push("carburant");
+    if (reportTypes.maintenance) types.push("maintenance");
+    if (types.length > 0) query.append("types", types.join(","));
     return query.toString();
   };
 
-  const fetchRapport = () => {
-    setLoading(true);
-    fetch(`/api/rapports?${buildQuery()}`)
-      .then((res) => res.json())
-      .then((resData) => {
-        setData(resData);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
+  const { data, isLoading: loading } = useSWR<RapportData>(`/api/rapports?${buildQuery()}`, fetcher);
 
-  const fetchCamions = () => {
-    fetch("/api/camions")
-      .then((res) => res.json())
-      .then((resData) => setCamions(Array.isArray(resData) ? resData : []))
-      .catch((err) => console.error(err));
-  };
-
-  useEffect(() => {
-    fetchRapport();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterMois, filterAnnee, selectedCamionIds]);
-
-  useEffect(() => {
-    fetchCamions();
-  }, []);
+  const { data: camionsData } = useSWR<CamionOption[]>("/api/camions", fetcher);
+  const camions = Array.isArray(camionsData) ? camionsData : [];
 
   const selectedVehicleLabels = selectedCamionIds.length === 0
     ? "Tous les camions"
     : selectedCamionIds.map((id) => camions.find((c) => c.id === id)?.immatriculation).filter(Boolean).join(", ");
 
+  const nomPeriode = filterMois
+    ? `${filterAnnee}-${String(filterMois).padStart(2, "0")}`
+    : filterAnnee;
+
+  // Restreint un tableau mensuel (12 pts) au mois sélectionné si un mois est choisi
+  const filtrerParMois = <T,>(arr: T[]): T[] => {
+    if (!filterMois || !Array.isArray(arr) || arr.length === 0) return arr || [];
+    const idx = parseInt(filterMois) - 1;
+    return [arr[idx]].filter(Boolean);
+  };
+
   // Fonction d'export au format Excel Premium
   const exportToExcel = () => {
     setExporting(true);
-    const query = new URLSearchParams();
-    if (filterMois) query.append("mois", filterMois);
-    if (filterAnnee) query.append("annee", filterAnnee);
-    if (selectedCamionIds.length > 0) {
-      query.append("camionIds", selectedCamionIds.join(","));
-    }
+    const query = new URLSearchParams(buildQuery());
     const types = [];
     if (reportTypes.carburant) types.push("carburant");
     if (reportTypes.maintenance) types.push("maintenance");
@@ -137,7 +185,7 @@ export default function RapportsPage() {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `Rapport_Flotte_${filterAnnee}.xlsx`;
+        a.download = `Rapport_Flotte_${nomPeriode}.xlsx`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -152,16 +200,7 @@ export default function RapportsPage() {
 
   const exportToPdf = () => {
     setExportingPdf(true);
-    const query = new URLSearchParams();
-    if (filterMois) query.append("mois", filterMois);
-    if (filterAnnee) query.append("annee", filterAnnee);
-    if (selectedCamionIds.length > 0) {
-      query.append("camionIds", selectedCamionIds.join(","));
-    }
-    const types = [];
-    if (reportTypes.carburant) types.push("carburant");
-    if (reportTypes.maintenance) types.push("maintenance");
-    if (types.length > 0) query.append("types", types.join(","));
+    const query = new URLSearchParams(buildQuery());
 
     fetch(`/api/rapports/pdf?${query.toString()}`)
       .then(async (res) => {
@@ -175,7 +214,7 @@ export default function RapportsPage() {
         const url = window.URL.createObjectURL(blob);
         const a = document.createElement("a");
         a.href = url;
-        a.download = `Rapport_Flotte_${filterAnnee}.pdf`;
+        a.download = `Rapport_Flotte_${nomPeriode}.pdf`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -205,9 +244,65 @@ export default function RapportsPage() {
     );
   }
 
+  if (!data || data.error) {
+    return (
+      <div className="text-center py-20">
+        <p className="text-lg font-bold text-slate-500 dark:text-slate-400">
+          {data?.error || "Impossible de charger les rapports"}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
 
+
+      {/* En-tête + Exports */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-lg font-black text-slate-800 dark:text-slate-200 tracking-tight">Rapports d&apos;exploitation</h2>
+          <p className="text-xs text-gray-400">Analyse des charges, consommation et fréquences — exports PDF &amp; Excel</p>
+        </div>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={exportToPdf}
+            disabled={exportingPdf || loading}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+          >
+            {exportingPdf ? (
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+            ) : (
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+              </svg>
+            )}
+            Export PDF
+          </button>
+          <button
+            type="button"
+            onClick={exportToExcel}
+            disabled={exporting || loading}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-all cursor-pointer"
+          >
+            {exporting ? (
+              <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+              </svg>
+            ) : (
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+              </svg>
+            )}
+            Export Excel
+          </button>
+        </div>
+      </div>
 
       {/* KPIs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -222,8 +317,8 @@ export default function RapportsPage() {
         />
         <StatCard
           title="Carburant"
-          value={formatMontant(data.coutCarburant)}
-          subtitle={`${Math.round((data.coutCarburant / (data.coutTotalExploitation || 1)) * 100)}% des charges`}
+          value={reportTypes.carburant ? formatMontant(data.coutCarburant) : "-"}
+          subtitle={reportTypes.carburant ? `${Math.round((data.coutCarburant / (data.coutTotalExploitation || 1)) * 100)}% des charges` : "non inclus"}
           icon={
             <svg className="w-full h-full" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z" />
@@ -232,8 +327,8 @@ export default function RapportsPage() {
         />
         <StatCard
           title="Maintenance"
-          value={formatMontant(data.coutReparations)}
-          subtitle={`${data.nbAlertesMaintenance || 0} alerte(s) en retard`}
+          value={reportTypes.maintenance ? formatMontant(data.coutReparations) : "-"}
+          subtitle={reportTypes.maintenance ? `${data.nbAlertesMaintenance || 0} alerte(s) en retard` : "non inclus"}
           icon={
             <svg className="w-full h-full" fill="none" viewBox="0 0 24 24" stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.877-5.877M11.42 15.17l2.492-3.053c.217-.266.198-.654-.044-.897L11.5 8.85" />
@@ -339,12 +434,12 @@ export default function RapportsPage() {
       {/* Section 1 - Graphique Dépenses Mensuelles */}
       <Card className="p-6">
         <div className="mb-4">
-          <h3 className="text-base font-semibold text-gray-900">Charges d'Exploitation Mensuelles</h3>
+          <h3 className="text-base font-semibold text-gray-900">Charges d&apos;Exploitation Mensuelles</h3>
           <p className="text-xs text-gray-400">Évolution globale des dépenses de carburant vs réparations mécaniques</p>
         </div>
         <div className="h-[280px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={data.evolutionMensuelle}>
+            <BarChart data={filtrerParMois(data.evolutionMensuelle) || []}>
               <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
               <XAxis dataKey="name" stroke="#94A3B8" fontSize={11} tickLine={false} />
               <YAxis stroke="#94A3B8" fontSize={11} tickLine={false} axisLine={false} />
@@ -354,7 +449,7 @@ export default function RapportsPage() {
                     return (
                 <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-xl px-4 py-3 text-xs">
                           <p className="text-xs font-semibold text-gray-500 mb-1">{payload[0].payload.name}</p>
-                          {payload.map((p: any) => (
+                          {payload.map((p) => (
                             <p key={p.name} className="font-bold" style={{ color: p.color }}>
                               {p.name} : {formatMontant(p.value as number)}
                             </p>
@@ -366,8 +461,8 @@ export default function RapportsPage() {
                 }}
               />
               <Legend verticalAlign="top" align="right" height={36} wrapperStyle={{ fontSize: "11px", fontWeight: 700 }} />
-              <Bar dataKey="Carburant" fill="#0EA5E9" radius={[4, 4, 0, 0]} />
-              <Bar dataKey="Maintenance" fill="#EF4444" radius={[4, 4, 0, 0]} />
+              {reportTypes.carburant && <Bar dataKey="Carburant" fill="#0EA5E9" radius={[4, 4, 0, 0]} />}
+              {reportTypes.maintenance && <Bar dataKey="Maintenance" fill="#EF4444" radius={[4, 4, 0, 0]} />}
             </BarChart>
           </ResponsiveContainer>
         </div>
@@ -375,6 +470,7 @@ export default function RapportsPage() {
 
       {/* Section Fréquences Carburant & Maintenance */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {reportTypes.carburant && (
         <Card className="p-6">
           <div className="mb-4">
             <h3 className="text-base font-semibold text-gray-900">Fréquence des pleins carburant</h3>
@@ -382,7 +478,7 @@ export default function RapportsPage() {
           </div>
           <div className="h-[260px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={data.frequenceCarburant || []}>
+              <ComposedChart data={filtrerParMois(data.frequenceCarburant || [])}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
                 <XAxis dataKey="name" stroke="#94A3B8" fontSize={11} tickLine={false} />
                 <YAxis yAxisId="left" stroke="#0EA5E9" fontSize={11} tickLine={false} axisLine={false} />
@@ -409,7 +505,9 @@ export default function RapportsPage() {
             </ResponsiveContainer>
           </div>
         </Card>
+        )}
 
+        {reportTypes.maintenance && (
         <Card className="p-6">
           <div className="mb-4">
             <h3 className="text-base font-semibold text-gray-900">Fréquence des maintenances</h3>
@@ -417,7 +515,7 @@ export default function RapportsPage() {
           </div>
           <div className="h-[260px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <ComposedChart data={data.frequenceMaintenance || []}>
+              <ComposedChart data={filtrerParMois(data.frequenceMaintenance || [])}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#F1F5F9" vertical={false} />
                 <XAxis dataKey="name" stroke="#94A3B8" fontSize={11} tickLine={false} />
                 <YAxis yAxisId="left" stroke="#EF4444" fontSize={11} tickLine={false} axisLine={false} />
@@ -443,6 +541,7 @@ export default function RapportsPage() {
             </ResponsiveContainer>
           </div>
         </Card>
+        )}
       </div>
 
       {/* Budget par véhicule */}
@@ -487,8 +586,8 @@ export default function RapportsPage() {
         {/* Tableau comparatif */}
         <Card className="lg:col-span-2 p-6 overflow-hidden">
           <div className="mb-4">
-            <h3 className="text-base font-semibold text-gray-900">Synthèse d'exploitation par véhicule</h3>
-            <p className="text-xs text-gray-400">Kilométrage, consommation et frais d'exploitation de chaque camion</p>
+            <h3 className="text-base font-semibold text-gray-900">Synthèse d&apos;exploitation par véhicule</h3>
+            <p className="text-xs text-gray-400">Kilométrage, consommation et frais d&apos;exploitation de chaque camion</p>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full">
@@ -497,23 +596,35 @@ export default function RapportsPage() {
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Camion</th>
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Chauffeur</th>
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Kilométrage</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Carburant</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Conso Moy.</th>
-                  <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Maintenance</th>
+                  {reportTypes.carburant && (
+                    <>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Carburant</th>
+                      <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Conso Moy.</th>
+                    </>
+                  )}
+                  {reportTypes.maintenance && (
+                    <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Maintenance</th>
+                  )}
                   <th className="px-4 py-3 text-left text-xs font-semibold text-gray-500 dark:text-slate-300 uppercase tracking-wider">Exploitation</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-50 dark:divide-slate-800">
-                {(data.comparatifCamions || []).map((c: any) => (
+                {(data.comparatifCamions || []).map((c) => (
                   <tr key={c.id} className="hover:bg-fleet-blue/5 cursor-pointer transition-colors text-xs font-medium text-slate-700 dark:text-slate-200" onClick={() => (window.location.href = `/camions/${c.id}`)}>
                     <td className="px-4 py-3 font-bold text-slate-900 dark:text-slate-100 text-sm">{c.immatriculation}</td>
                     <td className="px-4 py-3">{c.chauffeurNom}</td>
                     <td className="px-4 py-3 font-semibold">{c.kilometrage.toLocaleString()} km</td>
-                    <td className="px-4 py-3">{formatMontant(c.carburant)} ({c.litres} L)</td>
-                    <td className="px-4 py-3 font-semibold text-fleet-blue">
-                      {c.consoMoyenne ? `${c.consoMoyenne} L/100` : "-"}
-                    </td>
-                    <td className="px-4 py-3">{formatMontant(c.reparation)}</td>
+                    {reportTypes.carburant && (
+                      <>
+                        <td className="px-4 py-3">{formatMontant(c.carburant)} ({c.litres} L)</td>
+                        <td className="px-4 py-3 font-semibold text-fleet-blue">
+                          {c.consoMoyenne ? `${c.consoMoyenne} L/100` : "-"}
+                        </td>
+                      </>
+                    )}
+                    {reportTypes.maintenance && (
+                      <td className="px-4 py-3">{formatMontant(c.reparation)}</td>
+                    )}
                     <td className="px-4 py-3 font-black text-rose-600">
                       {formatMontant(c.coutTotal)}
                     </td>
@@ -535,7 +646,7 @@ export default function RapportsPage() {
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie data={data.repartitionCharges} cx="50%" cy="50%" innerRadius={40} outerRadius={60} paddingAngle={3} dataKey="value">
-                    {data.repartitionCharges.map((entry: any, index: number) => (
+                    {data.repartitionCharges.map((entry, index: number) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
                   </Pie>
@@ -546,7 +657,7 @@ export default function RapportsPage() {
             )}
           </div>
           <div className="space-y-1.5 w-full mt-4 text-xs font-semibold">
-            {data.repartitionCharges.map((item: any, index: number) => (
+            {data.repartitionCharges.map((item, index: number) => (
               <div key={item.name} className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: COLORS[index % COLORS.length] }} />

@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
+import { canWrite } from "@/lib/rbac";
 
 // GET /api/maintenances-planifiees - Liste les tâches de maintenance planifiées
 export async function GET(request: NextRequest) {
@@ -64,6 +66,11 @@ export async function GET(request: NextRequest) {
 // POST /api/maintenances-planifiees - Créer une planification de maintenance
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     if (!body.camionId || !body.type || body.kilometrageCible === undefined) {
@@ -101,6 +108,8 @@ export async function POST(request: NextRequest) {
         statut,
       },
     });
+
+    await logHistory("create", "maintenance", maintenance.id, `Planification de maintenance ${body.type} (cible ${targetKm} km)`);
 
     return NextResponse.json(maintenance, { status: 201 });
   } catch (error) {

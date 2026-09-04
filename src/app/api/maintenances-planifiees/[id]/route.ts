@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
+import { canWrite } from "@/lib/rbac";
 
 // PUT /api/maintenances-planifiees/[id] - Modifier ou réaliser une planification
 export async function PUT(
@@ -7,6 +9,11 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { id } = await params;
     const maintenanceId = parseInt(id);
     const body = await request.json();
@@ -59,6 +66,8 @@ export async function PUT(
       });
     }
 
+    await logHistory("update", "maintenance", maintenanceId, `Maintenance ${updated.type || current.type} ${statut ? "→ " + statut : "modifiée"}`);
+
     return NextResponse.json(updated);
   } catch (error) {
     console.error("Erreur PUT /api/maintenances-planifiees/[id]:", error);
@@ -75,12 +84,22 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { id } = await params;
     const maintenanceId = parseInt(id);
 
+    const maintenance = await prisma.maintenancePlanifiee.findUnique({
+      where: { id: maintenanceId },
+      select: { type: true },
+    });
     await prisma.maintenancePlanifiee.delete({
       where: { id: maintenanceId },
     });
+    await logHistory("delete", "maintenance", maintenanceId, `Suppression de la planification ${maintenance?.type || ""}`);
 
     return NextResponse.json({ success: true });
   } catch (error) {

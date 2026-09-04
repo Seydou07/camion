@@ -1,17 +1,23 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useSession } from "next-auth/react";
+import useSWR from "swr";
 import { Button, Select, DataTable, Toast, Skeleton, ConfirmModal, TableCard, Pagination } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 import { formatDate } from "@/lib/utils";
 import MaintenanceFormModal from "@/components/maintenance/MaintenanceFormModal";
 import MaintenanceDetailModal from "@/components/maintenance/MaintenanceDetailModal";
 
 export default function MaintenancePage() {
-  const [interventions, setInterventions] = useState<any[]>([]);
-  const [camions, setCamions] = useState<any[]>([]);
-  const [cartesCarburant, setCartesCarburant] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
+
+  // Debounced search
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Filters
   const [filterStatut, setFilterStatut] = useState("tous");
@@ -33,26 +39,20 @@ export default function MaintenancePage() {
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  const fetchInterventions = () => {
-    setLoading(true);
-    const query = new URLSearchParams();
-    if (filterStatut && filterStatut !== "tous") query.append("statut", filterStatut);
+  const { data: session } = useSession();
+  const isEditor = (session?.user as any)?.role !== "utilisateur";
 
-    fetch(`/api/reparations?${query.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setInterventions(data);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
+  const interventionsQuery = new URLSearchParams();
+  if (filterStatut && filterStatut !== "tous") interventionsQuery.append("statut", filterStatut);
+  const interventionsUrl = `/api/reparations?${interventionsQuery.toString()}`;
+
+  const { data: interventionsData, isLoading: loading, mutate: mutateInterventions } = useSWR<any[]>(interventionsUrl, fetcher);
+  const interventions = Array.isArray(interventionsData) ? interventionsData : [];
+  const fetchInterventions = () => mutateInterventions();
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, filterStatut]);
+  }, [debouncedSearch, filterStatut]);
 
   const filteredInterventions = (interventions || []).filter((item) => {
     if (!search) return true;
@@ -71,25 +71,10 @@ export default function MaintenancePage() {
     currentPage * pageSize
   );
 
-  const fetchReferences = () => {
-    fetch("/api/camions")
-      .then((res) => res.json())
-      .then((data) => setCamions(Array.isArray(data) ? data : []))
-      .catch((err) => console.error(err));
-
-    fetch("/api/cartes-carburant")
-      .then((res) => res.json())
-      .then((data) => setCartesCarburant(Array.isArray(data) ? data : []))
-      .catch((err) => console.error(err));
-  };
-
-  useEffect(() => {
-    fetchReferences();
-  }, []);
-
-  useEffect(() => {
-    fetchInterventions();
-  }, [filterStatut]);
+  const { data: camionsData } = useSWR<any[]>("/api/camions", fetcher);
+  const camions = Array.isArray(camionsData) ? camionsData : [];
+  const { data: cartesCarburantData } = useSWR<any[]>("/api/cartes-carburant", fetcher);
+  const cartesCarburant = Array.isArray(cartesCarburantData) ? cartesCarburantData : [];
 
   const handleOpenAdd = () => {
     setSelectedIntervention(null);
@@ -138,15 +123,15 @@ export default function MaintenancePage() {
   const getStatusBadge = (statut: string) => {
     switch (statut) {
       case "planifiee":
-        return <span className="bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/50 px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider">Planifiée</span>;
+        return <span className="bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-900/50 px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider">Planifiée</span>;
       case "en_cours":
-        return <span className="bg-fleet-blue/10 text-fleet-blue border border-fleet-blue/20 px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider">En Cours</span>;
+        return <span className="bg-fleet-blue/10 text-fleet-blue border border-fleet-blue/20 px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider">En Cours</span>;
       case "terminee":
-        return <span className="bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border border-green-200 dark:border-green-900/50 px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider">Terminée</span>;
+        return <span className="bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border border-green-200 dark:border-green-900/50 px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider">Terminée</span>;
       case "annulee":
-        return <span className="bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50 px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider">Annulée</span>;
+        return <span className="bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-900/50 px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider">Annulée</span>;
       default:
-        return <span className="bg-gray-50 dark:bg-gray-950/30 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-900/50 px-2 py-1 rounded-md text-[9px] font-black uppercase tracking-wider">{statut}</span>;
+        return <span className="bg-gray-50 dark:bg-gray-950/30 text-gray-700 dark:text-gray-300 border border-gray-200 dark:border-gray-900/50 px-2 py-1 rounded-md text-[9px] font-bold uppercase tracking-wider">{statut}</span>;
     }
   };
 
@@ -164,7 +149,7 @@ export default function MaintenancePage() {
       key: "camion",
       header: "Camion",
       render: (item: any) => (
-        <span className="font-black text-fleet-blue bg-fleet-blue/10 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-fleet-blue/20">
+        <span className="font-bold text-fleet-blue bg-fleet-blue/10 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-fleet-blue/20">
           {item.camion?.immatriculation}
         </span>
       ),
@@ -190,7 +175,7 @@ export default function MaintenancePage() {
       key: "cout",
       header: "Coût Total",
       render: (item: any) => (
-        <span className="font-black text-rose-500 text-sm">
+        <span className="font-bold text-rose-500 text-sm">
           {item.cout?.toLocaleString() || 0} F
         </span>
       ),
@@ -273,9 +258,9 @@ export default function MaintenancePage() {
               <button
                 key={btn.value}
                 onClick={() => setFilterStatut(btn.value)}
-                className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-colors flex-shrink-0 ${
+                className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wide transition-colors flex-shrink-0 ${
                   filterStatut === btn.value
-                    ? "bg-fleet-blue text-white shadow-lg shadow-fleet-blue/20"
+                    ? "bg-fleet-blue text-white"
                     : "bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
                 }`}
               >
@@ -284,12 +269,14 @@ export default function MaintenancePage() {
             ))}
             </div>
           </div>
-          <Button onClick={handleOpenAdd} className="flex items-center gap-2 h-10 px-4 rounded-xl font-bold text-xs">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            Nouvelle intervention
-          </Button>
+          {isEditor && (
+            <Button onClick={handleOpenAdd} className="flex items-center gap-2 h-10 px-4 rounded-xl font-bold text-xs">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              Nouvelle intervention
+            </Button>
+          )}
         </div>
         {loading ? (
           <div className="space-y-4 px-6 py-6">

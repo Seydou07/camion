@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
-import { logHistory, checkRole } from "@/lib/history";
+import { logHistory } from "@/lib/history";
+import { isAdmin, hasRole, ROLES } from "@/lib/rbac";
 
-// GET all users
+const VALID_ROLES = new Set(ROLES.ALL);
+
+// GET all users (réservé admin et gestionnaire)
 export async function GET(request: NextRequest) {
   try {
+    const allowed = await hasRole(["admin", "gestionnaire"]);
+    if (!allowed.ok) {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(request.url);
     const search = searchParams.get("search");
 
@@ -20,6 +28,7 @@ export async function GET(request: NextRequest) {
     const users = await prisma.user.findMany({
       where,
       orderBy: { createdAt: "desc" },
+      select: { id: true, name: true, email: true, role: true, createdAt: true },
     });
 
     return NextResponse.json(users);
@@ -32,14 +41,14 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST new user
+// POST new user (réservé admin)
 export async function POST(request: NextRequest) {
   try {
-    const { authorized } = await checkRole();
-    if (!authorized) {
+    const admin = await isAdmin();
+    if (!admin) {
       return NextResponse.json(
-        { error: "Non autorisé" },
-        { status: 401 }
+        { error: "Non autorisé : seuls les administrateurs peuvent gérer les comptes" },
+        { status: 403 }
       );
     }
 
@@ -52,6 +61,8 @@ export async function POST(request: NextRequest) {
         { status: 400 }
       );
     }
+
+    const normalizedRole = VALID_ROLES.has(role) ? role : "gestionnaire";
 
     // Check if user already exists
     const existingUser = await prisma.user.findUnique({ where: { email } });
@@ -68,11 +79,12 @@ export async function POST(request: NextRequest) {
         name,
         email,
         password: hashedPassword,
-        role: role || "gestionnaire",
+        role: normalizedRole,
       },
+      select: { id: true, name: true, email: true, role: true, createdAt: true },
     });
 
-    await logHistory("create", "user", user.id, `Création de l'utilisateur ${name}`);
+    await logHistory("create", "user", user.id, `Création de l'utilisateur ${name} (${normalizedRole})`);
 
     return NextResponse.json(user);
   } catch (error) {

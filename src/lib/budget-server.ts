@@ -8,7 +8,7 @@ import {
 export async function getBudgetConsommeCamion(camionId: number, year?: number) {
   const dateFilter = getYearDateRange(year);
 
-  const [mvs, reparations] = await Promise.all([
+  const [mvs, reparations, voyages] = await Promise.all([
     prisma.mouvementCarburant.findMany({
       where: {
         carburant: { camionId },
@@ -19,10 +19,29 @@ export async function getBudgetConsommeCamion(camionId: number, year?: number) {
       where: { camionId, date: dateFilter },
       include: { piecesChangees: true },
     }),
+    prisma.voyage.findMany({
+      where: {
+        camionId,
+        statut: "CLOTURE",
+        OR: [
+          { coutPeages: { gt: 0 } },
+          { autresCouts: { gt: 0 } },
+        ],
+      },
+      select: { coutPeages: true, autresCouts: true },
+    }),
   ]);
 
-  const fuelTotal = mvs.reduce((sum, m) => sum + m.montant, 0);
-  return calculBudgetConsomme(fuelTotal, reparations);
+  // Seuls les mouvements réels (DEPENSE, COMPLEMENT, AJUSTEMENT) consomment le budget.
+  // Les PREVISIONS de voyage ne sont pas déduites.
+  const fuelTotal = mvs
+    .filter((m) => m.typeOperation !== "PREVISION")
+    .reduce((sum, m) => sum + m.montant, 0);
+  const extrasVoyages = voyages.reduce(
+    (sum, v) => sum + (v.coutPeages || 0) + (v.autresCouts || 0),
+    0
+  );
+  return calculBudgetConsomme(fuelTotal + extrasVoyages, reparations);
 }
 
 export async function validateBudgetCamion(camionId: number, montantAjout: number) {
@@ -54,20 +73,16 @@ export async function recalculerBudgetCamion(camionId: number) {
   });
   if (!camion) return;
 
-  const mvs = await prisma.mouvementCarburant.findMany({
-    where: {
-      carburant: { camionId },
-    },
-  });
-
-  const fuelTotal = mvs.reduce((sum, m) => sum + m.montant, 0);
+  // Cohérent avec getBudgetConsommeCamion : réel uniquement, année en cours,
+  // carburant hors prévisions + péages/autres frais des voyages clôturés + réparations imputées.
+  const consomme = await getBudgetConsommeCamion(camionId);
   const dotation = camion.dotationAnnuelle || 0;
 
   await prisma.camion.update({
     where: { id: camionId },
     data: {
-      budgetConsomme: fuelTotal,
-      budgetRestant: dotation - fuelTotal,
+      budgetConsomme: consomme,
+      budgetRestant: dotation - consomme,
     },
   });
 }

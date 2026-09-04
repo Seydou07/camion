@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState, useMemo } from "react";
+import { useSession } from "next-auth/react";
+import useSWR from "swr";
 import {
   Button,
   Input,
@@ -15,18 +17,23 @@ import {
   Textarea,
   ConfirmModal,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 import { formatDate, formatMontant, formatMontantAbrege, statutCamionColors, statutCamionLabels } from "@/lib/utils";
 
 export default function CamionsPage() {
-  const [camions, setCamions] = useState<any[]>([]);
-  const [chauffeurs, setChauffeurs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [filterStatut, setFilterStatut] = useState("tous");
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+
+  // Debounced search
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   // Budget Global
   const [budgetGlobal, setBudgetGlobal] = useState<number>(0);
@@ -45,6 +52,7 @@ export default function CamionsPage() {
   const [capaciteTonnes, setCapaciteTonnes] = useState("");
   const [statut, setStatut] = useState("en_service");
   const [chauffeurId, setChauffeurId] = useState("aucune");
+  const [apprentiId, setApprentiId] = useState("aucune");
   const [kilometrageActuel, setKilometrageActuel] = useState("0");
   const [dateMiseService, setDateMiseService] = useState("");
   const [prochaineVisite, setProchaineVisite] = useState("");
@@ -69,30 +77,21 @@ export default function CamionsPage() {
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
 
-  const fetchCamions = () => {
-    setLoading(true);
-    const query = new URLSearchParams();
-    if (search) query.append("search", search);
-    if (filterStatut && filterStatut !== "tous") query.append("statut", filterStatut);
+  const { data: session } = useSession();
+  const isEditor = (session?.user as any)?.role !== "utilisateur";
 
-    fetch(`/api/camions?${query.toString()}`)
-      .then((res) => res.json())
-      .then((data) => {
-        setCamions(Array.isArray(data) ? data : []);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
+  const camionsQuery = new URLSearchParams();
+  if (debouncedSearch) camionsQuery.append("search", debouncedSearch);
+  if (filterStatut && filterStatut !== "tous") camionsQuery.append("statut", filterStatut);
+  const camionsUrl = `/api/camions?${camionsQuery.toString()}`;
 
-  const fetchChauffeurs = () => {
-    fetch("/api/chauffeurs")
-      .then((res) => res.json())
-      .then((data) => setChauffeurs(Array.isArray(data) ? data : []))
-      .catch((err) => console.error(err));
-  };
+  const { data: camionsData, isLoading: loading, mutate: mutateCamions } = useSWR<any[]>(camionsUrl, fetcher);
+  const camions = Array.isArray(camionsData) ? camionsData : [];
+  const fetchCamions = () => mutateCamions();
+
+  const { data: chauffeursData, mutate: mutateChauffeurs } = useSWR<any[]>("/api/chauffeurs", fetcher);
+  const chauffeurs = Array.isArray(chauffeursData) ? chauffeursData : [];
+  const fetchChauffeurs = () => mutateChauffeurs();
 
   const fetchBudgetGlobal = () => {
     fetch("/api/parametres?cle=budget_annuel_global")
@@ -106,11 +105,6 @@ export default function CamionsPage() {
   };
 
   useEffect(() => {
-    fetchCamions();
-  }, [search, filterStatut]);
-
-  useEffect(() => {
-    fetchChauffeurs();
     fetchBudgetGlobal();
   }, []);
 
@@ -133,7 +127,7 @@ export default function CamionsPage() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [search, filterStatut, pageSize]);
+  }, [debouncedSearch, filterStatut, pageSize]);
 
   // Save budget global
   const handleSaveBudgetGlobal = () => {
@@ -172,6 +166,7 @@ export default function CamionsPage() {
     setCapaciteTonnes("");
     setStatut("en_service");
     setChauffeurId("aucune");
+    setApprentiId("aucune");
     setKilometrageActuel("0");
     setDateMiseService(new Date().toISOString().split("T")[0]);
     setProchaineVisite("");
@@ -198,6 +193,7 @@ export default function CamionsPage() {
     setCapaciteTonnes(String(camion.capaciteTonnes));
     setStatut(camion.statut);
     setChauffeurId(camion.chauffeurId ? String(camion.chauffeurId) : "aucune");
+    setApprentiId(camion.apprentiId ? String(camion.apprentiId) : "aucune");
     setKilometrageActuel(String(camion.kilometrageActuel));
     setDateMiseService(camion.dateMiseService ? new Date(camion.dateMiseService).toISOString().split("T")[0] : "");
     setProchaineVisite(camion.prochaineVisite ? new Date(camion.prochaineVisite).toISOString().split("T")[0] : "");
@@ -257,6 +253,7 @@ export default function CamionsPage() {
       dateMiseService,
       prochaineVisite: prochaineVisite || null,
       chauffeurId: chauffeurId === "aucune" ? null : parseInt(chauffeurId),
+      apprentiId: apprentiId === "aucune" ? null : parseInt(apprentiId),
       annee,
       numeroChassis,
       couleur,
@@ -306,10 +303,27 @@ export default function CamionsPage() {
   // Filtrer les chauffeurs disponibles
   const getChauffeursOptions = () => {
     const opts = [{ value: "aucune", label: "Aucun chauffeur assigné" }];
-    
+
     chauffeurs.forEach((ch) => {
       const isAvailable = !ch.camion || (editingCamion && ch.camion.id === editingCamion.id);
-      if (isAvailable) {
+      if (isAvailable && String(ch.id) !== apprentiId) {
+        opts.push({
+          value: String(ch.id),
+          label: `${ch.prenom || ""} ${ch.nom}`,
+        });
+      }
+    });
+
+    return opts;
+  };
+
+  // Filtrer les apprentis disponibles (pas titulaires ailleurs, pas le chauffeur sélectionné)
+  const getApprentisOptions = () => {
+    const opts = [{ value: "aucune", label: "Aucun apprenti assigné" }];
+
+    chauffeurs.forEach((ch) => {
+      const isAvailable = !ch.camion || (editingCamion && ch.camion.id === editingCamion.id);
+      if (isAvailable && String(ch.id) !== chauffeurId) {
         opts.push({
           value: String(ch.id),
           label: `${ch.prenom || ""} ${ch.nom}`,
@@ -348,7 +362,7 @@ export default function CamionsPage() {
       key: "statut",
       header: "Statut",
       render: (item: any) => (
-        <span className={`text-[9px] font-black uppercase px-2 py-1 rounded-md ${statutCamionColors[item.statut]}`}>
+        <span className={`text-[9px] font-bold uppercase px-2 py-1 rounded-md ${statutCamionColors[item.statut]}`}>
           {statutCamionLabels[item.statut]}
         </span>
       ),
@@ -428,7 +442,7 @@ export default function CamionsPage() {
         <div className="p-4 rounded-2xl border-l-4 border-fleet-blue bg-white dark:bg-slate-900 shadow-sm relative overflow-hidden group">
           <div className="absolute inset-0 bg-fleet-blue/5 dark:bg-fleet-blue/10 pointer-events-none" />
           <div className="relative z-10">
-            <p className="text-[9px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest">Budget Global</p>
+            <p className="text-[9px] font-bold uppercase text-slate-400 dark:text-slate-500 tracking-wide">Budget Global</p>
             {editingBudgetGlobal ? (
               <div className="flex items-center gap-2 mt-2">
                 <input
@@ -440,11 +454,15 @@ export default function CamionsPage() {
                   autoFocus
                 />
                 <button onClick={handleSaveBudgetGlobal} className="h-8 px-3 bg-fleet-blue text-white text-xs font-bold rounded-lg hover:bg-fleet-blue-dark transition-colors">OK</button>
-                <button onClick={() => setEditingBudgetGlobal(false)} className="h-8 px-3 bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 text-xs font-bold rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors">✕</button>
+                <button onClick={() => setEditingBudgetGlobal(false)} className="h-8 px-2.5 inline-flex items-center bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors" aria-label="Annuler">
+                  <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
               </div>
             ) : (
               <div className="flex items-center justify-between mt-1">
-                <p className="text-2xl font-black leading-none text-fleet-blue tracking-tight">{formatMontantAbrege(budgetGlobal)}</p>
+                <p className="text-2xl font-bold leading-none text-fleet-blue tracking-tight">{formatMontantAbrege(budgetGlobal)}</p>
                 <button
                   onClick={() => { setBudgetGlobalInput(String(budgetGlobal)); setEditingBudgetGlobal(true); }}
                   className="p-1.5 rounded-lg bg-fleet-blue/10 text-fleet-blue hover:bg-fleet-blue hover:text-white transition-all group/btn flex items-center gap-1"
@@ -453,7 +471,7 @@ export default function CamionsPage() {
                   <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
                     <path strokeLinecap="round" strokeLinejoin="round" d="M12 4.5v15m8-8H4" />
                   </svg>
-                  <span className="text-[9px] font-black uppercase tracking-tight">Ajouter</span>
+                  <span className="text-[9px] font-bold uppercase tracking-tight">Ajouter</span>
                 </button>
               </div>
             )}
@@ -464,8 +482,8 @@ export default function CamionsPage() {
         <div className="p-4 rounded-2xl border-l-4 border-indigo-500 bg-white dark:bg-slate-900 shadow-sm relative overflow-hidden">
           <div className="absolute inset-0 bg-indigo-50/50 dark:bg-indigo-950/20 pointer-events-none" />
           <div className="relative z-10">
-            <p className="text-[9px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest">Total Alloué</p>
-            <p className="text-2xl font-black leading-none text-indigo-600 tracking-tight mt-1">{formatMontantAbrege(budgetStats.totalAlloue)}</p>
+            <p className="text-[9px] font-bold uppercase text-slate-400 dark:text-slate-500 tracking-wide">Total Alloué</p>
+            <p className="text-2xl font-bold leading-none text-indigo-600 tracking-tight mt-1">{formatMontantAbrege(budgetStats.totalAlloue)}</p>
             {budgetGlobal > 0 && (
               <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-1.5">
                 {Math.round((budgetStats.totalAlloue / budgetGlobal) * 100)}% du global
@@ -478,8 +496,8 @@ export default function CamionsPage() {
         <div className="p-4 rounded-2xl border-l-4 border-emerald-500 bg-white dark:bg-slate-900 shadow-sm relative overflow-hidden">
           <div className="absolute inset-0 bg-emerald-50/50 dark:bg-emerald-950/20 pointer-events-none" />
           <div className="relative z-10">
-            <p className="text-[9px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-widest">Budget Restant</p>
-            <p className={`text-2xl font-black leading-none tracking-tight mt-1 ${budgetStats.budgetRestant < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+            <p className="text-[9px] font-bold uppercase text-slate-400 dark:text-slate-500 tracking-wide">Budget Restant</p>
+            <p className={`text-2xl font-bold leading-none tracking-tight mt-1 ${budgetStats.budgetRestant < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
               {formatMontantAbrege(budgetStats.budgetRestant)}
             </p>
             <p className="text-[10px] text-slate-500 dark:text-slate-400 font-semibold mt-1.5">
@@ -511,9 +529,9 @@ export default function CamionsPage() {
                 <button
                   key={btn.value}
                   onClick={() => setFilterStatut(btn.value)}
-                  className={`px-3 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-colors flex-shrink-0 ${
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wide transition-colors flex-shrink-0 ${
                     filterStatut === btn.value
-                      ? "bg-fleet-blue text-white shadow-lg shadow-fleet-blue/20"
+                      ? "bg-fleet-blue text-white"
                       : "bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700"
                   }`}
                 >
@@ -522,12 +540,14 @@ export default function CamionsPage() {
               ))}
             </div>
           </div>
-          <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 shadow-xl shadow-fleet-blue/20 transition-all font-black text-xs uppercase tracking-widest shrink-0 rounded-xl">
-            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-            </svg>
-            Nouveau Véhicule
-          </Button>
+          {isEditor && (
+            <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 transition-all font-bold text-xs uppercase tracking-wide shrink-0 rounded-xl">
+              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+              </svg>
+              Nouveau Véhicule
+            </Button>
+          )}
         </div>
 
         {/* Table */}
@@ -570,7 +590,7 @@ export default function CamionsPage() {
             {/* Colonne de Gauche */}
             <div className="space-y-4">
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-                <h4 className="text-[9px] font-black uppercase tracking-widest text-fleet-blue flex items-center gap-2">
+                <h4 className="text-[9px] font-bold uppercase tracking-wide text-fleet-blue flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-fleet-blue"></span> Identité du véhicule
                 </h4>
                 <div className="grid grid-cols-2 gap-4">
@@ -586,7 +606,7 @@ export default function CamionsPage() {
               </div>
 
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-                <h4 className="text-[9px] font-black uppercase tracking-widest text-amber-600 flex items-center gap-2">
+                <h4 className="text-[9px] font-bold uppercase tracking-wide text-amber-600 flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-600"></span> Documents & Conformité
                 </h4>
                 <div className="grid grid-cols-2 gap-4">
@@ -604,18 +624,28 @@ export default function CamionsPage() {
             {/* Colonne de Droite */}
             <div className="space-y-4">
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-                <h4 className="text-[9px] font-black uppercase tracking-widest text-emerald-600 flex items-center gap-2">
+                <h4 className="text-[9px] font-bold uppercase tracking-wide text-emerald-600 flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-600"></span> État & Technique
                 </h4>
                 <div className="grid grid-cols-2 gap-4">
                   <Select label="Statut *" value={statut} onChange={(value) => setStatut(value)} options={[
                     { value: "en_service", label: "En service" }, { value: "en_panne", label: "En panne" }, { value: "en_attente", label: "En attente" }, { value: "hors_service", label: "Hors service" }
                   ]} />
-                  <Select label="Chauffeur" value={chauffeurId} onChange={(value) => setChauffeurId(value)} options={getChauffeursOptions()} />
+                  <Select label="Chauffeur titulaire" value={chauffeurId} onChange={(value) => {
+                    setChauffeurId(value);
+                    if (value !== "aucune" && value === apprentiId) setApprentiId("aucune");
+                  }} options={getChauffeursOptions()} />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
+                  <Select label="Apprenti" value={apprentiId} onChange={(value) => {
+                    setApprentiId(value);
+                    if (value !== "aucune" && value === chauffeurId) setChauffeurId("aucune");
+                  }} options={getApprentisOptions()} />
                   <Input label="Kilométrage actuel" type="number" value={kilometrageActuel} onChange={(e) => setKilometrageActuel(e.target.value)} disabled={!!editingCamion} />
+                </div>
+                <div className="grid grid-cols-2 gap-4">
                   <Input label="Capacité (tonnes) *" type="number" step="0.1" value={capaciteTonnes} onChange={(e) => setCapaciteTonnes(e.target.value)} required />
+                  <Input label="Réservoir (L)" type="number" value={capaciteReservoir} onChange={(e) => setCapaciteReservoir(e.target.value)} />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <Select label="Carburant *" value={carburant} onChange={(value) => setCarburant(value)} options={[
@@ -625,11 +655,10 @@ export default function CamionsPage() {
                     { value: "Manuelle", label: "Manuelle" }, { value: "Automatique", label: "Automatique" }
                   ]} />
                 </div>
-                <Input label="Réservoir (L)" type="number" value={capaciteReservoir} onChange={(e) => setCapaciteReservoir(e.target.value)} />
               </div>
 
               <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-                <h4 className="text-[9px] font-black uppercase tracking-widest text-slate-500 dark:text-slate-400 flex items-center gap-2">
+                <h4 className="text-[9px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 flex items-center gap-2">
                   <span className="w-1.5 h-1.5 rounded-full bg-slate-400"></span> Budget & Allocation
                 </h4>
                 <div className="grid grid-cols-2 gap-4">

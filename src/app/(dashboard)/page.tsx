@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import useSWR from "swr";
 import Link from "next/link";
 import {
   Card,
@@ -9,6 +9,7 @@ import {
   DataTable,
   Skeleton,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 import { formatMontant, statutCamionColors, statutCamionLabels } from "@/lib/utils";
 import {
   AreaChart,
@@ -27,35 +28,16 @@ import {
 const COLORS = ["#0EA5E9", "#F59E0B", "#EF4444", "#8B5CF6", "#10B981"];
 
 export default function DashboardPage() {
-  const [data, setData] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
-  const [alerts, setAlerts] = useState<any[]>([]);
-  const [alertsCount, setAlertsCount] = useState({ critique: 0, haute: 0, total: 0 });
+  const { data, isLoading, error } = useSWR<any>("/api/rapports", fetcher);
+  const { data: alertesData } = useSWR<any>("/api/alertes", fetcher);
+  const alerts = alertesData?.alerts || [];
+  const alertsCount = {
+    critique: alertesData?.totalCritique || 0,
+    haute: alertesData?.totalHaute || 0,
+    total: alertesData?.total || 0,
+  };
 
-  useEffect(() => {
-    fetch("/api/rapports")
-      .then((res) => res.json())
-      .then((resData) => {
-        setData(resData);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error("Erreur de chargement du dashboard:", err);
-        setLoading(false);
-      });
-  }, []);
-
-  useEffect(() => {
-    fetch("/api/alertes")
-      .then((res) => res.json())
-      .then((d) => {
-        setAlerts(d.alerts || []);
-        setAlertsCount({ critique: d.totalCritique || 0, haute: d.totalHaute || 0, total: d.total || 0 });
-      })
-      .catch(() => {});
-  }, []);
-
-  if (loading) {
+  if (isLoading) {
     return (
       <div className="space-y-8">
         <div className="grid grid-cols-1 md:grid-cols-4 gap-6">
@@ -72,7 +54,7 @@ export default function DashboardPage() {
     );
   }
 
-  if (!data) {
+  if (error || !data) {
     return (
       <div className="text-center py-12">
         <p className="text-slate-500">Impossible de charger les données du tableau de bord.</p>
@@ -103,7 +85,7 @@ export default function DashboardPage() {
       key: "statut",
       header: "Statut",
       render: (item: any) => (
-        <span className={`text-[9px] font-black uppercase px-2 py-1 rounded-md border ${statutCamionColors[item.statut]}`}>
+        <span className={`text-[9px] font-bold uppercase px-2 py-1 rounded-md border ${statutCamionColors[item.statut]}`}>
           {statutCamionLabels[item.statut]}
         </span>
       ),
@@ -122,7 +104,7 @@ export default function DashboardPage() {
       key: "consoMoyenne",
       header: "Conso (100km)",
       render: (item: any) => (
-        <span className="text-sm font-black text-fleet-blue bg-fleet-blue/5 px-2 py-1 rounded-md">
+        <span className="text-sm font-bold text-fleet-blue bg-fleet-blue/5 px-2 py-1 rounded-md">
           {item.consoMoyenne ? `${item.consoMoyenne} L` : "-"}
         </span>
       ),
@@ -130,7 +112,7 @@ export default function DashboardPage() {
     {
       key: "coutTotal",
       header: "Total Dépenses",
-      render: (item: any) => <span className="text-sm font-black text-rose-600">{formatMontant(item.coutTotal)}</span>,
+      render: (item: any) => <span className="text-sm font-bold text-rose-600">{formatMontant(item.coutTotal)}</span>,
     },
   ];
 
@@ -213,7 +195,7 @@ export default function DashboardPage() {
         {/* Fuel vs Maintenance Area Chart */}
         <Card className="lg:col-span-2 p-6">
           <div className="mb-6">
-            <h3 className="text-sm font-black text-slate-800 tracking-tight">Évolution Annuelle des Charges</h3>
+            <h3 className="text-sm font-bold text-slate-800 tracking-tight">Évolution Annuelle des Charges</h3>
             <p className="text-xs text-slate-400 font-medium mt-0.5">Dépenses de carburant vs Frais de maintenance</p>
           </div>
           <div className="h-[280px] w-full" style={{ minWidth: 0, minHeight: 0 }}>
@@ -250,7 +232,7 @@ export default function DashboardPage() {
         {/* Doughnut - Répartition des charges */}
         <Card className="p-6 flex flex-col">
           <div className="mb-6">
-            <h3 className="text-sm font-black text-slate-800 tracking-tight">Structure des Dépenses</h3>
+            <h3 className="text-sm font-bold text-slate-800 tracking-tight">Structure des Dépenses</h3>
             <p className="text-xs text-slate-400 font-medium mt-0.5">Répartition carburant vs maintenance</p>
           </div>
           <div className="flex-1 flex flex-col items-center justify-center">
@@ -278,7 +260,7 @@ export default function DashboardPage() {
                           return (
                             <div className="bg-white rounded-2xl border border-slate-100 shadow-xl px-4 py-2.5 text-xs">
                               <p className="font-bold text-slate-700">{payload[0].name}</p>
-                              <p className="font-black text-slate-900 text-sm">{formatMontant(payload[0].value)}</p>
+                              <p className="font-bold text-slate-900 text-sm">{formatMontant(payload[0].value)}</p>
                             </div>
                           );
                         }
@@ -311,7 +293,7 @@ export default function DashboardPage() {
       <div className="space-y-4">
         <div className="flex items-center justify-between">
           <div>
-            <h3 className="text-sm font-black text-slate-800 tracking-tight">Véhicules les plus sollicités</h3>
+            <h3 className="text-sm font-bold text-slate-800 tracking-tight">Véhicules les plus sollicités</h3>
             <p className="text-xs text-slate-400 font-medium mt-0.5">Classement des camions par kilométrage actuel</p>
           </div>
           <Link href="/camions">
@@ -326,20 +308,20 @@ export default function DashboardPage() {
             .slice(0, 3)
             .map((camion: any, index: number) => {
                return (
-                 <Card key={camion.id || index} className="p-6 relative overflow-hidden group hover:shadow-xl hover:shadow-fleet-blue/5 transition-all duration-300">
+                 <Card key={camion.id || index} className="p-6 relative overflow-hidden group hover:shadow-md transition-all duration-300">
                    {/* Rank Badge */}
-                   <div className={`absolute top-0 right-0 w-20 h-20 rounded-bl-[100%] flex items-start justify-end p-4 font-black text-white shadow-sm transition-transform group-hover:scale-110 ${index === 0 ? 'bg-fleet-blue' : index === 1 ? 'bg-indigo-500' : 'bg-slate-400'}`}>
+                    <div className={`absolute top-0 right-0 w-20 h-20 rounded-bl-[100%] flex items-start justify-end p-4 font-bold text-white transition-transform group-hover:scale-110 ${index === 0 ? 'bg-slate-700' : index === 1 ? 'bg-slate-500' : 'bg-slate-400'}`}>
                      <span className="text-lg relative -top-1 -right-1">#{index + 1}</span>
                    </div>
                    
                    <div className="flex items-center gap-4 mb-6">
-                      <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-white shadow-lg ${index === 0 ? 'bg-gradient-to-br from-fleet-blue to-fleet-blue-dark shadow-fleet-blue/30' : index === 1 ? 'bg-gradient-to-br from-indigo-400 to-indigo-600 shadow-indigo-400/30' : 'bg-gradient-to-br from-slate-400 to-slate-500 shadow-slate-400/30'}`}>
+                      <div className={`w-14 h-14 rounded-2xl flex items-center justify-center text-white ${index === 0 ? 'bg-slate-700' : index === 1 ? 'bg-slate-500' : 'bg-slate-400'}`}>
                         <svg className="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
                           <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25" />
                         </svg>
                       </div>
                       <div>
-                        <p className="text-xl font-black text-slate-800 tracking-tight">{camion.immatriculation}</p>
+                        <p className="text-xl font-bold text-slate-800 tracking-tight">{camion.immatriculation}</p>
                         <p className="text-xs font-bold text-slate-400 mt-0.5">{camion.marque} • Chauffeur : {camion.chauffeurNom}</p>
                       </div>
                    </div>
@@ -347,15 +329,15 @@ export default function DashboardPage() {
                    <div className="space-y-4">
                      <div className="flex justify-between items-center text-xs">
                        <span className="text-slate-400 font-bold uppercase tracking-wider">Kilométrage</span>
-                       <span className="text-slate-800 font-black">{camion.kilometrage.toLocaleString()} km</span>
+                       <span className="text-slate-800 font-bold">{camion.kilometrage.toLocaleString()} km</span>
                      </div>
                      <div className="flex justify-between items-center text-xs">
                        <span className="text-slate-400 font-bold uppercase tracking-wider">Consommation moyenne</span>
-                       <span className="text-fleet-blue font-black">{camion.consoMoyenne && camion.consoMoyenne > 0 ? `${camion.consoMoyenne} L/100km` : "-"}</span>
+                       <span className="text-fleet-blue font-bold">{camion.consoMoyenne && camion.consoMoyenne > 0 ? `${camion.consoMoyenne} L/100km` : "-"}</span>
                      </div>
                      <div className="flex justify-between items-center text-xs pt-2 border-t border-slate-100">
                        <span className="text-slate-400 font-bold uppercase tracking-wider">Budget d'Exploitation</span>
-                       <span className="text-rose-600 font-black">{formatMontant(camion.coutTotal)}</span>
+                       <span className="text-rose-600 font-bold">{formatMontant(camion.coutTotal)}</span>
                      </div>
                    </div>
                  </Card>
@@ -368,22 +350,22 @@ export default function DashboardPage() {
       {alerts.length > 0 ? (
         <div className="rounded-2xl border border-rose-200 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 overflow-hidden">
           <div className="flex items-center gap-3 px-6 py-4 border-b border-rose-100 dark:border-rose-900/30">
-            <div className="w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center shadow-lg shadow-rose-500/20 dark:shadow-rose-500/10">
+            <div className="w-9 h-9 rounded-xl bg-rose-500 text-white flex items-center justify-center">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
               </svg>
             </div>
             <div className="flex-1">
-              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Alertes & Rappels</h3>
+              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 tracking-tight">Alertes & Rappels</h3>
               <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                {alertsCount.critique > 0 && <span className="text-rose-600 dark:text-rose-400 font-black">{alertsCount.critique} critique{alertsCount.critique > 1 ? "s" : ""}</span>}
+                {alertsCount.critique > 0 && <span className="text-rose-600 dark:text-rose-400 font-bold">{alertsCount.critique} critique{alertsCount.critique > 1 ? "s" : ""}</span>}
                 {alertsCount.critique > 0 && alertsCount.haute > 0 && <span> & </span>}
-                {alertsCount.haute > 0 && <span className="text-amber-600 dark:text-amber-400 font-black">{alertsCount.haute} haute{alertsCount.haute > 1 ? "s" : ""}</span>}
+                {alertsCount.haute > 0 && <span className="text-amber-600 dark:text-amber-400 font-bold">{alertsCount.haute} haute{alertsCount.haute > 1 ? "s" : ""}</span>}
                 {alertsCount.total > 0 && <span> — {alertsCount.total} alerte{alertsCount.total > 1 ? "s" : ""}</span>}
               </p>
             </div>
             <Link href="/maintenance">
-              <span className="text-[10px] font-black uppercase tracking-widest text-fleet-blue hover:underline cursor-pointer px-3 py-1.5 rounded-xl hover:bg-white/60 dark:hover:bg-slate-800/60 transition-colors">
+              <span className="text-[10px] font-bold uppercase tracking-widest text-fleet-blue hover:underline cursor-pointer px-3 py-1.5 rounded-xl hover:bg-white/60 dark:hover:bg-slate-800/60 transition-colors">
                 Gérer →
               </span>
             </Link>
@@ -408,10 +390,10 @@ export default function DashboardPage() {
                   className={`flex items-center gap-4 px-6 py-3.5 ${cfg.bg} transition-all group`}
                 >
                   <span className={`w-2.5 h-2.5 rounded-full ${cfg.dot} shrink-0`} />
-                  <span className="text-[9px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 w-28 shrink-0">{typeLabels[alert.type] || alert.type}</span>
-                  <span className="font-black text-sm text-slate-800 dark:text-slate-200 min-w-[100px]">{alert.immatriculation}</span>
+                  <span className="text-[9px] font-bold uppercase tracking-widest text-slate-400 dark:text-slate-500 w-28 shrink-0">{typeLabels[alert.type] || alert.type}</span>
+                  <span className="font-bold text-sm text-slate-800 dark:text-slate-200 min-w-[100px]">{alert.immatriculation}</span>
                   <span className="text-sm font-bold text-slate-600 dark:text-slate-400 flex-1">{alert.message}</span>
-                  <span className={`text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-md ${alert.severity === "critique" ? "bg-rose-200 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300" : alert.severity === "haute" ? "bg-amber-200 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300" : "bg-yellow-200 dark:bg-yellow-900/60 text-yellow-700 dark:text-yellow-300"}`}>
+                  <span className={`text-[9px] font-bold uppercase tracking-widest px-2 py-0.5 rounded-md ${alert.severity === "critique" ? "bg-rose-200 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300" : alert.severity === "haute" ? "bg-amber-200 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300" : "bg-yellow-200 dark:bg-yellow-900/60 text-yellow-700 dark:text-yellow-300"}`}>
                     {cfg.label}
                   </span>
                   <svg className="w-4 h-4 text-slate-300 dark:text-slate-600 group-hover:text-slate-500 dark:group-hover:text-slate-300 transition-colors shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -425,13 +407,13 @@ export default function DashboardPage() {
       ) : (
         <Card className="p-6">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center shadow-lg shadow-emerald-500/20 dark:shadow-emerald-500/10">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500 text-white flex items-center justify-center">
               <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
             <div>
-              <h3 className="text-sm font-black text-slate-800 dark:text-slate-100 tracking-tight">Aucune alerte</h3>
+              <h3 className="text-sm font-bold text-slate-800 dark:text-slate-100 tracking-tight">Aucune alerte</h3>
               <p className="text-[11px] font-semibold text-slate-400 dark:text-slate-500">Tous les véhicules sont à jour</p>
             </div>
           </div>

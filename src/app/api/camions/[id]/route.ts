@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
+import { canWrite, hasRole } from "@/lib/rbac";
 
 // GET /api/camions/[id] - Récupérer un camion avec tous ses détails
 export async function GET(
@@ -7,6 +9,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const permitted = await hasRole(["admin", "gestionnaire"]);
+    if (!permitted.ok) {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
+    }
+
     const { id } = await params;
     const camionId = parseInt(id);
     const now = new Date();
@@ -18,7 +25,8 @@ export async function GET(
       where: { id: camionId },
       include: {
         chauffeur: true,
-        reparations: { 
+        apprenti: true,
+        reparations: {
           orderBy: { date: "desc" },
           take: 3,
           include: { piecesChangees: true }
@@ -44,7 +52,7 @@ export async function GET(
       reparationsMoisCount,
       reparationsAnneeAgg,
       reparationsAnneeCount,
-      maintenanceFrequency,
+      allReparationsAnnee,
     ] = await Promise.all([
       prisma.carburant.findMany({
         where: { camionId },
@@ -102,29 +110,23 @@ export async function GET(
           date: { gte: startOfYear },
         },
       }),
-      Promise.all(
-        Array.from({ length: 12 }, async (_, monthIndex) => {
-          const monthStart = new Date(currentYear, monthIndex, 1);
-          const nextMonthStart = new Date(currentYear, monthIndex + 1, 1);
-          const interventions = await prisma.reparation.count({
-            where: {
-              camionId,
-              date: {
-                gte: monthStart,
-                lt: nextMonthStart,
-              },
-            },
-          });
-
-          return {
-            label: monthStart
-              .toLocaleDateString("fr-FR", { month: "short" })
-              .replace(".", ""),
-            interventions,
-          };
-        })
-      ),
+      prisma.reparation.findMany({
+        where: {
+          camionId,
+          date: { gte: startOfYear },
+        },
+        select: { date: true },
+      }),
     ]);
+
+    // Compute maintenance frequency in JS from the single query result
+    const monthLabels = ["Jan","Fév","Mar","Avr","Mai","Jun","Jul","Aoû","Sep","Oct","Nov","Déc"];
+    const maintenanceFrequency = monthLabels.map((label, i) => ({
+      label,
+      interventions: allReparationsAnnee.filter(
+        (r) => r.date.getMonth() === i
+      ).length,
+    }));
 
     const totalCarburantAnnee = carburantAnneeAgg._sum.totalDepenses || 0;
     const totalReparationsMois = reparationsMoisAgg._sum.cout || 0;
@@ -169,16 +171,36 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { id } = await params;
     const camionId = parseInt(id);
     const body = await request.json();
 
     const cid = body.chauffeurId ? parseInt(body.chauffeurId) : null;
+    const aid = body.apprentiId ? parseInt(body.apprentiId) : null;
 
     // Si on change le chauffeur, on libère le chauffeur de son ancien camion éventuel
     if (cid) {
       await prisma.camion.updateMany({
         where: { chauffeurId: cid, id: { not: camionId } },
+        data: { chauffeurId: null },
+      });
+      await prisma.camion.updateMany({
+        where: { apprentiId: cid, id: { not: camionId } },
+        data: { apprentiId: null },
+      });
+    }
+    if (aid) {
+      await prisma.camion.updateMany({
+        where: { apprentiId: aid, id: { not: camionId } },
+        data: { apprentiId: null },
+      });
+      await prisma.camion.updateMany({
+        where: { chauffeurId: aid, id: { not: camionId } },
         data: { chauffeurId: null },
       });
     }
@@ -207,8 +229,11 @@ export async function PUT(
         compagnieAssurance: body.compagnieAssurance || null,
         notes: body.notes || null,
         chauffeurId: cid,
+        apprentiId: aid,
       },
     });
+
+    await logHistory("update", "camion", camionId, `Modification du camion ${id}`);
 
     return NextResponse.json(camion);
   } catch (error) {
@@ -226,12 +251,24 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { id } = await params;
     const camionId = parseInt(id);
+
+    const camion = await prisma.camion.findUnique({
+      where: { id: camionId },
+      select: { immatriculation: true },
+    });
 
     await prisma.camion.delete({
       where: { id: camionId },
     });
+
+    await logHistory("delete", "camion", camionId, `Suppression du camion ${camion?.immatriculation || id}`);
 
     return NextResponse.json({ success: true });
   } catch (error) {

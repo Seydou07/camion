@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState, use } from "react";
+import { useRef, useState, use } from "react";
+import useSWR from "swr";
 import {
   Button,
   Input,
@@ -11,6 +12,7 @@ import {
   Toast,
   Skeleton,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 import {
   formatMontant,
   formatDate,
@@ -28,6 +30,84 @@ import {
   ResponsiveContainer,
 } from "recharts";
 
+interface ChauffeurLite {
+  id: number;
+  nom: string;
+  prenom?: string | null;
+}
+
+interface CarburantDossier {
+  id: number;
+  createdAt: string;
+  statut: string;
+  totalDepenses?: number | null;
+  chauffeur?: ChauffeurLite | null;
+}
+
+interface ReparationRow {
+  id: number;
+  date: string;
+  type: string;
+  cout: number;
+  garage: string;
+  description: string;
+}
+
+interface MaintenancePlanifiee {
+  id: number;
+  type: string;
+  kilometrageCible: number;
+  statut: string;
+}
+
+interface FrequenceMois {
+  label: string;
+  interventions: number;
+}
+
+interface Alerte {
+  camionId: number;
+  type: string;
+  severity: string;
+  message: string;
+}
+
+interface CamionDetail {
+  id: number;
+  immatriculation: string;
+  marque: string;
+  modele?: string | null;
+  annee?: number | null;
+  couleur?: string | null;
+  capaciteTonnes: number;
+  carburant: string;
+  statut: string;
+  kilometrageActuel: number;
+  dateMiseService: string;
+  prochaineVisite?: string | null;
+  photo?: string | null;
+  dotationAnnuelle?: number | null;
+  chauffeurId?: number | null;
+  chauffeur?: ChauffeurLite | null;
+  apprenti?: ChauffeurLite | null;
+  stats?: {
+    budgetCarburantConsomme?: number | null;
+    budgetMaintenanceConsomme?: number | null;
+  } | null;
+  counts?: { carburants?: number; reparations?: number; reparationsMois?: number } | null;
+  recentCarburants?: CarburantDossier[];
+  recentReparations?: ReparationRow[];
+  maintenancesPlanifiees?: MaintenancePlanifiee[];
+  maintenanceFrequency?: FrequenceMois[];
+  error?: string;
+}
+
+interface PieceRechange {
+  nom: string;
+  quantite: number | string;
+  prixUnitaire: number | string;
+}
+
 export default function CamionDetailPage({
   params: paramsPromise,
 }: {
@@ -36,10 +116,15 @@ export default function CamionDetailPage({
   const params = use(paramsPromise);
   const id = params.id;
 
-  const [data, setData] = useState<any>(null);
-  const [chauffeurs, setChauffeurs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [alerts, setAlerts] = useState<any[]>([]);
+  const { data, isLoading: loading, mutate: mutateDetails } = useSWR<CamionDetail>(
+    `/api/camions/${id}`,
+    fetcher
+  );
+  const { data: chauffeursData } = useSWR<ChauffeurLite[]>("/api/chauffeurs", fetcher);
+  const chauffeurs = Array.isArray(chauffeursData) ? chauffeursData : [];
+  const { data: alertesData } = useSWR<{ alerts: Alerte[] }>("/api/alertes", fetcher);
+  const alerts = (alertesData?.alerts || []).filter((a) => a.camionId === parseInt(id));
+  const chargerDetails = () => mutateDetails();
 
   // Modals & Submitting
   const [isFuelModalOpen, setIsFuelModalOpen] = useState(false);
@@ -69,45 +154,52 @@ export default function CamionDetailPage({
   const [repKm, setRepKm] = useState("");
   
   // Dynamic pieces changed inside repair form
-  const [repPieces, setRepPieces] = useState<any[]>([{ nom: "", quantite: 1, prixUnitaire: 0 }]);
+  const [repPieces, setRepPieces] = useState<PieceRechange[]>([{ nom: "", quantite: 1, prixUnitaire: 0 }]);
 
   // Toasts
   const [toastMessage, setToastMessage] = useState("");
   const [toastType, setToastType] = useState<"success" | "error">("success");
   const [showToast, setShowToast] = useState(false);
 
-  const fetchCamionDetails = () => {
-    setLoading(true);
-    fetch(`/api/camions/${id}`)
-      .then((res) => res.json())
-      .then((resData) => {
-        setData(resData);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
+  // Photo
+  const photoInputRef = useRef<HTMLInputElement>(null);
+  const [photoUploading, setPhotoUploading] = useState(false);
+
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setToastMessage("Veuillez choisir une image (JPG ou PNG)");
+      setToastType("error");
+      setShowToast(true);
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setToastMessage("Image trop volumineuse (8 Mo maximum)");
+      setToastType("error");
+      setShowToast(true);
+      return;
+    }
+    try {
+      setPhotoUploading(true);
+      const fd = new FormData();
+      fd.append("file", file);
+      const res = await fetch(`/api/camions/${id}/photo`, { method: "POST", body: fd });
+      const resData = await res.json();
+      if (!res.ok) throw new Error(resData.error || "Erreur lors de l'envoi de la photo");
+      setToastMessage("Photo mise à jour");
+      setToastType("success");
+      setShowToast(true);
+      chargerDetails();
+    } catch (err) {
+      setToastMessage(err instanceof Error ? err.message : "Erreur lors de l'envoi de la photo");
+      setToastType("error");
+      setShowToast(true);
+    } finally {
+      setPhotoUploading(false);
+    }
   };
-
-  const fetchChauffeurs = () => {
-    fetch("/api/chauffeurs")
-      .then((res) => res.json())
-      .then((resData) => setChauffeurs(resData))
-      .catch((err) => console.error(err));
-  };
-
-  useEffect(() => {
-    fetchCamionDetails();
-    fetchChauffeurs();
-  }, [id]);
-
-  useEffect(() => {
-    fetch("/api/alertes")
-      .then((r) => r.json())
-      .then((d) => setAlerts((d.alerts || []).filter((a: any) => a.camionId === parseInt(id))))
-      .catch(() => {});
-  }, [id]);
 
   const uploadFuelReceipt = async (file: File) => {
     try {
@@ -135,6 +227,7 @@ export default function CamionDetailPage({
   };
 
   const handleOpenFuelModal = () => {
+    if (!data) return;
     setFuelDate(new Date().toISOString().split("T")[0]);
     setFuelKm("");
     setFuelLitres("");
@@ -171,15 +264,15 @@ export default function CamionDetailPage({
     setRepPieces(list);
   };
 
-  const handleRepPieceChange = (index: number, field: string, value: any) => {
+  const handleRepPieceChange = (index: number, field: keyof PieceRechange, value: string) => {
     const list = [...repPieces];
-    list[index][field] = value;
+    list[index] = { ...list[index], [field]: value };
 
     // Calculate total cost
     let totalPieces = 0;
     list.forEach(p => {
       if (p.nom && p.quantite && p.prixUnitaire) {
-        totalPieces += parseInt(p.quantite) * parseFloat(p.prixUnitaire);
+        totalPieces += parseInt(String(p.quantite)) * parseFloat(String(p.prixUnitaire));
       }
     });
     if (totalPieces > 0) {
@@ -191,6 +284,7 @@ export default function CamionDetailPage({
 
   const handleAddFuel = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!data) return;
 
     const nouveauKm = parseInt(fuelKm);
     if (nouveauKm <= data.kilometrageActuel) {
@@ -238,13 +332,14 @@ export default function CamionDetailPage({
           setToastType("success");
           setShowToast(true);
           setIsFuelModalOpen(false);
-          fetchCamionDetails();
+          chargerDetails();
         }
       });
   };
 
   const handleAddReparation = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!data) return;
     setIsSubmitting(true);
 
     const filterPieces = repPieces.filter(p => p.nom.trim() !== "");
@@ -275,7 +370,7 @@ export default function CamionDetailPage({
           setToastType("success");
           setShowToast(true);
           setIsReparationModalOpen(false);
-          fetchCamionDetails();
+          chargerDetails();
         }
       });
   };
@@ -326,8 +421,6 @@ export default function CamionDetailPage({
     return formatDate(parsed);
   };
 
-  const currentYear = new Date().getFullYear();
-
   const carburantDossiers = Array.isArray(data.recentCarburants) ? data.recentCarburants : [];
   const reparations = Array.isArray(data.recentReparations) ? data.recentReparations : [];
 
@@ -345,7 +438,7 @@ export default function CamionDetailPage({
   const carburantChartData = [...carburantDossiers]
     .slice(0, 6)
     .reverse()
-    .map((c: any, index: number) => ({
+    .map((c, index) => ({
       label: formatDateSafe(c.createdAt).slice(0, 5) || `D${index + 1}`,
       depenses: c.totalDepenses || 0,
     }));
@@ -363,52 +456,120 @@ export default function CamionDetailPage({
 
   return (
     <div className="space-y-8 page-enter pb-10">
-      
-      {/* Hero Section */}
-      <div className="relative overflow-hidden rounded-[2rem] bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 shadow-sm p-6 md:p-8">
-        <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-           <div className="flex items-center gap-5">
-              <div className="w-20 h-20 rounded-2xl bg-fleet-blue/10 flex items-center justify-center text-fleet-blue border border-fleet-blue/20">
-                 <svg className="w-10 h-10" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
-                 </svg>
-              </div>
-              <div>
-                 <Badge variant={statutCamionColors[data.statut]} className="mb-2 shadow-sm">
-                    <div className="flex items-center gap-1.5">
-                      <span className={`w-1.5 h-1.5 rounded-full ${data.statut === 'en_service' ? 'bg-emerald-500 animate-pulse' : 'bg-current'}`}></span>
-                      {statutCamionLabels[data.statut]}
-                    </div>
-                 </Badge>
-                 <h1 className="text-3xl font-black tracking-tight text-slate-800 dark:text-slate-200">
-                    {data.immatriculation}
-                 </h1>
-                 <p className="text-slate-500 dark:text-slate-400 font-medium text-sm mt-1">
-                    {data.marque} {data.modele || ""} • <span className="text-fleet-blue font-bold">{data.capaciteTonnes} Tonnes</span>
-                  </p>
-              </div>
-           </div>
 
-           <div className="flex items-center gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-2xl border border-slate-100 dark:border-slate-700">
-              <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 dark:text-slate-500 shadow-sm">
-                 <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                 </svg>
+      {/* Hero Section */}
+      <div className="rounded-[2rem] bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 shadow-sm p-6 md:p-7">
+        <div className="flex flex-col lg:flex-row lg:items-center gap-6">
+
+          {/* Photo + identité */}
+          <div className="flex items-center gap-5 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => photoInputRef.current?.click()}
+              disabled={photoUploading}
+              className="relative w-24 h-24 rounded-3xl overflow-hidden bg-fleet-blue/10 border border-fleet-blue/20 flex-shrink-0 group cursor-pointer"
+              title="Changer la photo du véhicule"
+            >
+              {data.photo ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={data.photo} alt={data.immatriculation} className="w-full h-full object-cover" />
+              ) : (
+                <span className="absolute inset-0 flex items-center justify-center text-fleet-blue">
+                  <svg className="w-11 h-11" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
+                  </svg>
+                </span>
+              )}
+              <span className={`absolute inset-0 ${data.photo ? "bg-black/45 opacity-0" : "bg-slate-900/40 opacity-0"} group-hover:opacity-100 transition-opacity flex items-center justify-center text-white`}>
+                {photoUploading ? (
+                  <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                  </svg>
+                ) : (
+                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z" />
+                  </svg>
+                )}
+              </span>
+            </button>
+            <input ref={photoInputRef} type="file" accept="image/jpeg,image/png,image/webp" className="hidden" onChange={handlePhotoChange} />
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-3 mb-1.5">
+                <Badge variant={statutCamionColors[data.statut]} className="shadow-sm">
+                  <span className="flex items-center gap-1.5">
+                    <span className={`w-1.5 h-1.5 rounded-full ${data.statut === "en_service" ? "bg-emerald-500 animate-pulse" : "bg-current"}`}></span>
+                    {statutCamionLabels[data.statut]}
+                  </span>
+                </Badge>
+                {data.annee && (
+                  <span className="text-xs font-bold text-slate-400 dark:text-slate-500">{data.annee}</span>
+                )}
               </div>
-              <div className="pr-4">
-                 <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider">Chauffeur assigné</p>
-                 <p className="text-sm font-bold text-slate-700 dark:text-slate-200">
-                   {data.chauffeur ? `${data.chauffeur.prenom || ""} ${data.chauffeur.nom}` : "Non assigné"}
-                 </p>
+              <h1 className="text-3xl font-bold tracking-tight text-slate-800 dark:text-slate-200 truncate">
+                {data.immatriculation}
+              </h1>
+              <p className="text-slate-500 dark:text-slate-400 font-medium text-sm mt-1 truncate">
+                {data.marque} {data.modele || ""} · <span className="font-bold">{data.capaciteTonnes} T</span> · {data.carburant}
+                {data.couleur ? ` · ${data.couleur}` : ""}
+              </p>
+            </div>
+          </div>
+
+          {/* Équipage */}
+          <div className="flex flex-col sm:flex-row gap-3">
+            <div className="flex items-center gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 pr-5 rounded-2xl border border-slate-100 dark:border-slate-700 flex-1">
+              <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 dark:text-slate-500 shadow-sm flex-shrink-0">
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                </svg>
               </div>
-           </div>
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider">Chauffeur titulaire</p>
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {data.chauffeur ? `${data.chauffeur.prenom || ""} ${data.chauffeur.nom}`.trim() : "Non assigné"}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-3 bg-slate-50 dark:bg-slate-800/50 p-3 pr-5 rounded-2xl border border-slate-100 dark:border-slate-700 flex-1">
+              <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-900 flex items-center justify-center text-slate-400 dark:text-slate-500 shadow-sm flex-shrink-0">
+                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z" />
+                </svg>
+              </div>
+              <div className="min-w-0">
+                <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider">Apprenti</p>
+                <p className="text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
+                  {data.apprenti ? `${data.apprenti.prenom || ""} ${data.apprenti.nom}`.trim() : "Non assigné"}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Actions */}
+          <div className="flex lg:flex-col gap-2 flex-shrink-0">
+            <Button variant="primary" size="sm" onClick={handleOpenFuelModal}>
+              <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+              Ticket carburant
+            </Button>
+            <Button variant="secondary" size="sm" onClick={handleOpenReparationModal}>
+              <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.877-5.877M11.42 15.17l2.492-3.053c.217-.266.198-.654-.044-.897L11.5 8.85m-2.227 3.518l-3.053 2.492c-.266.217-.654.198-.897-.044L3.83 12.5" />
+              </svg>
+              Intervention
+            </Button>
+          </div>
         </div>
       </div>
 
       {/* Alertes */}
       {alerts.length > 0 && (
         <div className="space-y-2">
-          {alerts.map((alert: any, i: number) => {
+          {alerts.map((alert, i) => {
             const isCritique = alert.severity === "critique";
             const isHaute = alert.severity === "haute";
             return (
@@ -419,12 +580,12 @@ export default function CamionDetailPage({
                 }`}
               >
                 <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${isCritique ? "bg-rose-500" : isHaute ? "bg-amber-500" : "bg-yellow-400"}`} />
-                <span className="text-xs font-black uppercase tracking-widest text-slate-400 dark:text-slate-500 w-28 shrink-0">
+                <span className="text-xs font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500 w-28 shrink-0">
                   {alert.type === "vidange" ? "Vidange" : alert.type === "assurance" ? "Assurance" : "Visite Technique"}
                 </span>
                 <span className="text-sm font-bold text-slate-700 dark:text-slate-200">{alert.message}</span>
                 <span
-                  className={`ml-auto text-[9px] font-black uppercase tracking-widest px-2 py-0.5 rounded-md ${
+                  className={`ml-auto text-[9px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-md ${
                     isCritique ? "bg-rose-200 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300" : isHaute ? "bg-amber-200 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300" : "bg-yellow-200 dark:bg-yellow-900/50 text-yellow-700 dark:text-yellow-300"
                   }`}
                 >
@@ -441,34 +602,29 @@ export default function CamionDetailPage({
          <div className="lg:col-span-2 space-y-8">
             
             {/* Odometer & technical control info */}
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-               <div className="card-modern p-5 relative overflow-hidden group">
-                  <div className="absolute top-0 right-0 w-16 h-16 bg-fleet-blue/10 rounded-bl-[100%] transition-transform group-hover:scale-110"></div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider relative z-10">Kilométrage Actuel</p>
-                  <p className="text-xl font-black text-slate-800 dark:text-slate-200 mt-2 relative z-10">
-                     {data.kilometrageActuel.toLocaleString()} <span className="text-xs text-slate-400 dark:text-slate-500 font-bold">km</span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+               <div className="card-modern p-5 flex flex-col gap-2">
+                  <p className="text-xs text-slate-400 dark:text-slate-500 font-semibold uppercase tracking-wider">Kilométrage actuel</p>
+                  <p className="text-xl font-bold text-slate-800 dark:text-slate-200">
+                     {data.kilometrageActuel.toLocaleString()} <span className="text-xs text-slate-400 dark:text-slate-500 font-semibold">km</span>
                   </p>
                </div>
-               <div className="card-modern p-5 relative overflow-hidden group">
-                  <div className="absolute top-0 right-0 w-16 h-16 bg-emerald-50 rounded-bl-[100%] transition-transform group-hover:scale-110"></div>
-                  <p className="text-xs text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider relative z-10">Mise en service</p>
-                  <p className="text-sm font-black text-slate-800 dark:text-slate-200 mt-3.5 relative z-10">
+               <div className="card-modern p-5 flex flex-col gap-2">
+                  <p className="text-xs text-slate-400 dark:text-slate-500 font-semibold uppercase tracking-wider">Mise en service</p>
+                  <p className="text-xl font-bold text-slate-800 dark:text-slate-200">
                      {formatDate(data.dateMiseService)}
                   </p>
                </div>
-               <div className="card-modern p-5 relative overflow-hidden group col-span-2">
-                  <div className="absolute top-0 right-0 w-24 h-24 bg-amber-50 rounded-bl-[100%] transition-transform group-hover:scale-110"></div>
-                  <div className="flex justify-between items-end relative z-10">
-                     <div>
-                        <p className="text-xs text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wider">Visite Technique</p>
-                        <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-3">
-                           {data.prochaineVisite ? formatDate(data.prochaineVisite) : "Non programmée"}
-                        </p>
-                     </div>
+               <div className="card-modern p-5 flex flex-col gap-2">
+                  <div className="flex items-center justify-between">
+                     <p className="text-xs text-slate-400 dark:text-slate-500 font-semibold uppercase tracking-wider">Visite technique</p>
                      {data.prochaineVisite && (
                         <Badge variant="warning" className="shadow-sm">Seuil annuel</Badge>
                      )}
                   </div>
+                  <p className="text-xl font-bold text-slate-800 dark:text-slate-200">
+                     {data.prochaineVisite ? formatDate(data.prochaineVisite) : "Non programmée"}
+                  </p>
                </div>
             </div>
 
@@ -476,13 +632,13 @@ export default function CamionDetailPage({
             <div className="card-modern p-6">
                <div className="flex items-center justify-between mb-5">
                   <div className="flex items-center gap-3">
-                     <div className="p-2 bg-amber-50 text-amber-500 rounded-xl">
+                     <div className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-400 rounded-xl">
                         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
                            <path strokeLinecap="round" strokeLinejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" />
                         </svg>
                      </div>
                      <div>
-                        <h3 className="text-lg font-black text-slate-800 dark:text-slate-200 tracking-tight">Maintenances Préventives</h3>
+                        <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200 tracking-tight">Maintenances Préventives</h3>
                         <p className="text-xs text-slate-400 dark:text-slate-500 font-medium">Suivi des alertes kilométriques pour ce camion</p>
                      </div>
                   </div>
@@ -492,7 +648,7 @@ export default function CamionDetailPage({
                   <table className="w-full text-left">
                      <thead>
                         <tr className="bg-slate-50/80 dark:bg-slate-800/50">
-                           <th className="px-4 py-3 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Type d'entretien</th>
+                           <th className="px-4 py-3 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Type d&apos;entretien</th>
                            <th className="px-4 py-3 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Kilométrage Cible</th>
                            <th className="px-4 py-3 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Écart</th>
                            <th className="px-4 py-3 text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Statut</th>
@@ -500,7 +656,7 @@ export default function CamionDetailPage({
                      </thead>
                      <tbody className="divide-y divide-slate-50 dark:divide-slate-800/50">
                         {data.maintenancesPlanifiees && data.maintenancesPlanifiees.length > 0 ? (
-                           data.maintenancesPlanifiees.map((m: any) => {
+                            data.maintenancesPlanifiees.map((m) => {
                               const restant = m.kilometrageCible - data.kilometrageActuel;
                               const isOverdue = restant <= 0 || m.statut === "en_retard";
                               
@@ -543,13 +699,13 @@ export default function CamionDetailPage({
             <div className="card-modern p-6">
                <div className="flex items-center justify-between mb-6">
                   <div className="flex items-center gap-3">
-                     <div className="p-2 bg-fleet-blue/10 text-fleet-blue rounded-xl">
-                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0012 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18M12 6.75h.008v.008H12V6.75z" />
+                      <div className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-400 rounded-xl">
+                         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0012 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18M12 6.75h.008v.008H12V6.75z" />
                         </svg>
                      </div>
                      <div>
-                        <h3 className="text-lg font-black text-slate-800 dark:text-slate-200 tracking-tight">Suivi Carburant</h3>
+                        <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200 tracking-tight">Suivi Carburant</h3>
                         <p className="text-xs text-slate-400 dark:text-slate-500 font-medium">Evolution des dépenses carburant du véhicule dans le temps</p>
                      </div>
                   </div>
@@ -567,7 +723,7 @@ export default function CamionDetailPage({
                            <RechartsTooltip
                              cursor={{ fill: '#F1F5F9' }}
                              contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-                              formatter={(value: any) => formatMontant(Number(value))}
+                               formatter={(value) => formatMontant(Number(value))}
                            />
                            <Bar dataKey="depenses" name="Dépenses carburant" fill="#0EA5E9" radius={[6, 6, 0, 0]} />
                         </BarChart>
@@ -581,27 +737,27 @@ export default function CamionDetailPage({
                   {/* KPI List */}
                   <div className="space-y-3">
                      <div className=" p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
-                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest">Budget Carburant Consommé</p>
-                        <p className="text-xl font-black text-fleet-blue mt-0.5">
+                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wide">Budget Carburant Consommé</p>
+                        <p className="text-xl font-bold text-fleet-blue mt-0.5">
                            {formatMontant(budgetCarburantConsomme)}
                         </p>
                      </div>
                      <div className=" p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
-                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest">Dernier dossier</p>
-                        <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5">
+                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wide">Dernier dossier</p>
+                        <p className="text-lg font-bold text-slate-800 dark:text-slate-200 mt-0.5">
                            {carburantDossiers[0] ? formatDateSafe(carburantDossiers[0].createdAt) : "-"}
                         </p>
                      </div>
                      <div className=" p-3 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
-                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-widest">Dossiers Carburant</p>
-                        <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-0.5">{data.counts?.carburants || 0}</p>
+                        <p className="text-[10px] text-slate-400 dark:text-slate-500 font-bold uppercase tracking-wide">Dossiers Carburant</p>
+                        <p className="text-lg font-bold text-slate-800 dark:text-slate-200 mt-0.5">{data.counts?.carburants || 0}</p>
                      </div>
                   </div>
                </div>
 
                <div className="space-y-3 mt-4">
                   <div className="flex items-center justify-between">
-                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">Derniers dossiers carburant</p>
+                     <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">Derniers dossiers carburant</p>
                      {carburantRowsRestants > 0 && (
                         <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                            + {carburantRowsRestants} autre(s) non affiché(s)
@@ -610,10 +766,10 @@ export default function CamionDetailPage({
                   </div>
                   {carburantRows.length > 0 ? (
                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        {carburantRows.map((c: any) => (
+                         {carburantRows.map((c) => (
                            <div key={c.id} className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-4 space-y-2">
                               <div className="flex items-center justify-between gap-3">
-                                 <span className="text-xs font-black text-slate-800 dark:text-slate-200">{formatDateSafe(c.createdAt)}</span>
+                                 <span className="text-xs font-bold text-slate-800 dark:text-slate-200">{formatDateSafe(c.createdAt)}</span>
                                  <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                                     {c.statut === "CLOTURE" ? "Clôturé" : "En cours"}
                                  </span>
@@ -621,7 +777,7 @@ export default function CamionDetailPage({
                               <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold truncate">
                                  {c.chauffeur ? `${c.chauffeur.prenom || ""} ${c.chauffeur.nom}`.trim() : "Non assigné"}
                               </p>
-                              <p className="text-lg font-black text-slate-800 dark:text-slate-200">{formatMontant(c.totalDepenses || 0)}</p>
+                              <p className="text-lg font-bold text-slate-800 dark:text-slate-200">{formatMontant(c.totalDepenses || 0)}</p>
                            </div>
                         ))}
                      </div>
@@ -637,13 +793,13 @@ export default function CamionDetailPage({
             <div className="card-modern p-6">
                <div className="flex items-center justify-between mb-6">
                   <div className="flex items-center gap-3">
-                     <div className="p-2 bg-rose-50 text-rose-500 rounded-xl">
-                        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                           <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.877-5.877M11.42 15.17l2.492-3.053c.217-.266.198-.654-.044-.897L11.5 8.85m-2.227 3.518l-3.053 2.492c-.266.217-.654.198-.897-.044L3.83 12.5" />
+                      <div className="p-2 bg-slate-100 dark:bg-slate-800 text-slate-400 rounded-xl">
+                         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.877-5.877M11.42 15.17l2.492-3.053c.217-.266.198-.654-.044-.897L11.5 8.85m-2.227 3.518l-3.053 2.492c-.266.217-.654.198-.897-.044L3.83 12.5" />
                         </svg>
                      </div>
                      <div>
-                        <h3 className="text-lg font-black text-slate-800 dark:text-slate-200 tracking-tight">Historique des Interventions</h3>
+                        <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200 tracking-tight">Historique des Interventions</h3>
                         <p className="text-xs text-slate-400 dark:text-slate-500 font-medium">Réparations mécaniques, pièces changées et entretiens</p>
                      </div>
                   </div>
@@ -651,7 +807,7 @@ export default function CamionDetailPage({
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-center mb-6">
                   <div className="h-[200px]">
-                      {maintenanceFrequencyData.some((item: any) => item.interventions > 0) ? (
+                       {maintenanceFrequencyData.some((item) => item.interventions > 0) ? (
                         <ResponsiveContainer width="100%" height="100%">
                            <BarChart data={maintenanceFrequencyData} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
                               <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
@@ -660,7 +816,7 @@ export default function CamionDetailPage({
                               <RechartsTooltip
                                 cursor={{ fill: '#F8FAFC' }}
                                 contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)' }}
-                                 formatter={(value: any) => [`${value} intervention(s)`, "Fréquence"]}
+                                  formatter={(value) => [`${value} intervention(s)`, "Fréquence"]}
                               />
                               <Bar dataKey="interventions" name="Interventions" fill="#EF4444" radius={[6, 6, 0, 0]} />
                            </BarChart>
@@ -674,15 +830,15 @@ export default function CamionDetailPage({
                   <div className="space-y-4">
                      <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-700">
                         <span className="text-sm font-bold text-slate-500 dark:text-slate-400">Interventions ce mois</span>
-                        <span className="text-lg font-black text-rose-500">{data.counts?.reparationsMois || 0}</span>
+                        <span className="text-lg font-bold text-rose-500">{data.counts?.reparationsMois || 0}</span>
                      </div>
                      <div className="flex justify-between items-center pb-3 border-b border-slate-100 dark:border-slate-700">
                         <span className="text-sm font-bold text-slate-500 dark:text-slate-400">Budget maintenance consommé</span>
-                        <span className="text-lg font-black text-slate-800 dark:text-slate-200">{formatMontant(budgetMaintenanceConsomme)}</span>
+                        <span className="text-lg font-bold text-slate-800 dark:text-slate-200">{formatMontant(budgetMaintenanceConsomme)}</span>
                      </div>
                      <div className="flex justify-between items-center">
                         <span className="text-sm font-bold text-slate-500 dark:text-slate-400">Dernière maintenance</span>
-                        <span className="text-sm font-black text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">
+                        <span className="text-sm font-bold text-slate-800 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">
                            {derniereMaintenance ? formatDateSafe(derniereMaintenance.date) : "-"}
                         </span>
                      </div>
@@ -691,7 +847,7 @@ export default function CamionDetailPage({
 
                <div className="space-y-3">
                   <div className="flex items-center justify-between">
-                     <p className="text-[10px] font-black uppercase tracking-widest text-slate-400 dark:text-slate-500">Dernières interventions</p>
+                     <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">Dernières interventions</p>
                      {reparationsRestantes > 0 && (
                         <span className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                            + {reparationsRestantes} autre(s) non affichée(s)
@@ -700,13 +856,13 @@ export default function CamionDetailPage({
                   </div>
                   {recentReparations.length > 0 ? (
                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                        {recentReparations.map((rep: any) => (
+                         {recentReparations.map((rep) => (
                            <div key={rep.id} className="rounded-2xl border border-slate-100 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-800/50 p-4 space-y-2">
                               <div className="flex items-center justify-between gap-3">
                                  <Badge variant={rep.type === "vidange" ? "bg-purple-50 text-purple-700" : rep.type === "pneus" ? "bg-gray-50 text-gray-700" : "bg-blue-50 text-blue-700"}>
                                     {typeReparationLabels[rep.type] || rep.type}
                                  </Badge>
-                                 <span className="text-xs font-black text-rose-600">{formatMontant(rep.cout)}</span>
+                                 <span className="text-xs font-bold text-rose-600">{formatMontant(rep.cout)}</span>
                               </div>
                               <p className="text-xs text-slate-500 dark:text-slate-400 font-semibold">{formatDateSafe(rep.date)}</p>
                               <p className="text-sm text-slate-800 dark:text-slate-200 font-bold truncate">{rep.garage}</p>
@@ -727,53 +883,55 @@ export default function CamionDetailPage({
          {/* Right Column: Fleet Operational Sheet */}
          <div className="lg:col-span-1">
             <div className="sticky top-24">
-               <div className="card-modern p-6 border-fleet-blue/20 bg-gradient-to-b from-white dark:from-slate-900 to-fleet-blue/5 dark:to-fleet-blue/10">
-                  <div className="text-center mb-6">
-                     <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-fleet-blue/10 text-fleet-blue mb-3 shadow-sm shadow-fleet-blue/10">
-                        <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                           <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.988 5.988 0 01-2.031.352 5.988 5.988 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z" />
-                        </svg>
+               <div className="card-modern overflow-hidden border-slate-200 dark:border-slate-700">
+                  {/* En-tête : chiffre clé */}
+                  <div className="p-6 pb-5 border-b border-slate-100 dark:border-slate-800">
+                     <div className="flex items-center gap-2 mb-3">
+                        <div className="w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 flex items-center justify-center shrink-0">
+                           <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M12 3v17.25m0 0c-1.472 0-2.882.265-4.185.75M12 20.25c1.472 0 2.882.265 4.185.75M18.75 4.97A48.416 48.416 0 0012 4.5c-2.291 0-4.545.16-6.75.47m13.5 0c1.01.143 2.01.317 3 .52m-3-.52l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.988 5.988 0 01-2.031.352 5.988 5.988 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L18.75 4.971zm-16.5.52c.99-.203 1.99-.377 3-.52m0 0l2.62 10.726c.122.499-.106 1.028-.589 1.202a5.989 5.989 0 01-2.031.352 5.989 5.989 0 01-2.031-.352c-.483-.174-.711-.703-.59-1.202L5.25 4.971z" />
+                           </svg>
+                        </div>
+                        <h4 className="text-xs font-bold tracking-wide text-slate-400 dark:text-slate-500 uppercase">
+                           Budget véhicule
+                        </h4>
                      </div>
-                     <h4 className="text-xs font-black tracking-widest text-slate-400 dark:text-slate-500 uppercase">
-                        Budget Véhicule
-                     </h4>
-                     <p className="text-lg font-black text-slate-800 dark:text-slate-200 mt-1">Vue globale du camion</p>
-                  </div>
+                     <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                        {budgetVehiculeRestant < 0 ? "Dépassement" : "Restant sur dotation annuelle"}
+                     </p>
+                     <p className={`text-3xl font-bold tracking-tight mt-1 ${budgetVehiculeRestant < 0 ? "text-rose-500" : "text-emerald-600"}`}>
+                        {formatMontant(budgetVehiculeRestant)}
+                     </p>
 
-                  <div className="space-y-3 text-xs">
-                     <div className="flex justify-between items-center p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700">
-                        <span className="font-bold text-slate-500 dark:text-slate-400">Budget véhicule</span>
-                        <span className="font-black text-slate-800 dark:text-slate-200">{formatMontant(budgetVehiculeTotal)}</span>
-                     </div>
-                     <div className="flex justify-between items-center p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700">
-                        <span className="font-bold text-slate-500 dark:text-slate-400">Budget consommé</span>
-                        <span className="font-black text-rose-500">{formatMontant(budgetVehiculeConsomme)}</span>
-                     </div>
-                     <div className="flex justify-between items-center p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700">
-                        <span className="font-bold text-slate-500 dark:text-slate-400">Budget restant</span>
-                        <span className={`font-black ${budgetVehiculeRestant < 0 ? "text-rose-500" : "text-emerald-600"}`}>
-                           {formatMontant(budgetVehiculeRestant)}
-                        </span>
-                     </div>
-                     <div className="flex justify-between items-center p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700">
-                        <span className="font-bold text-slate-500 dark:text-slate-400">Consommé carburant</span>
-                        <span className="font-black text-fleet-blue">{formatMontant(budgetCarburantConsomme)}</span>
-                     </div>
-                     <div className="flex justify-between items-center p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700">
-                        <span className="font-bold text-slate-500 dark:text-slate-400">Consommé maintenance</span>
-                        <span className="font-black text-amber-600">{formatMontant(budgetMaintenanceConsomme)}</span>
-                     </div>
-                  </div>
-
-                  <div className="mt-6 pt-5 border-t border-slate-200">
-                     <p className="text-[10px] font-bold tracking-widest text-slate-400 dark:text-slate-500 uppercase text-center mb-2">Utilisation du budget</p>
-                     <div className="w-full h-2 bg-white dark:bg-slate-900 rounded-full overflow-hidden shadow-inner">
+                     <div className="mt-4 w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden shadow-inner">
                         <div
                            className={`h-full transition-all duration-700 ${budgetVehiculePercent >= 100 ? "bg-rose-500" : "bg-fleet-blue"}`}
                            style={{ width: `${budgetVehiculePercent}%` }}
                         />
                      </div>
-                     <p className="text-center text-xs font-black mt-3 text-slate-700 dark:text-slate-200">{budgetVehiculePercent}% consommé</p>
+                     <p className="text-xs font-bold mt-2 text-slate-500 dark:text-slate-400">
+                        {budgetVehiculePercent}% de la dotation consommée
+                     </p>
+                  </div>
+
+                  {/* Détail */}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                     <div className="flex justify-between items-center px-6 py-3">
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">Dotation annuelle</span>
+                        <span className="font-bold text-slate-800 dark:text-slate-200">{formatMontant(budgetVehiculeTotal)}</span>
+                     </div>
+                     <div className="flex justify-between items-center px-6 py-3">
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">Total consommé</span>
+                        <span className="font-bold text-rose-500">{formatMontant(budgetVehiculeConsomme)}</span>
+                     </div>
+                     <div className="flex justify-between items-center px-6 py-3 pl-9">
+                        <span className="font-semibold text-slate-400 dark:text-slate-500">— dont carburant</span>
+                        <span className="font-bold text-fleet-blue">{formatMontant(budgetCarburantConsomme)}</span>
+                     </div>
+                     <div className="flex justify-between items-center px-6 py-3 pl-9">
+                        <span className="font-semibold text-slate-400 dark:text-slate-500">— dont maintenance</span>
+                        <span className="font-bold text-amber-600">{formatMontant(budgetMaintenanceConsomme)}</span>
+                     </div>
                   </div>
                </div>
             </div>
@@ -837,9 +995,10 @@ export default function CamionDetailPage({
                 <div className="mt-3 flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-sm text-slate-700 dark:text-slate-200 shadow-sm">
                   <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
                     {fuelReceiptFile?.type.startsWith("image/") ? (
+                      /* eslint-disable-next-line @next/next/no-img-element */
                       <img src={fuelReceiptPreviewUrl} alt="Aperçu reçu" className="h-full w-full object-cover" />
                     ) : (
-                      <span className="text-xs uppercase tracking-[0.2em] font-black">PDF</span>
+                      <span className="text-xs uppercase tracking-[0.2em] font-bold">PDF</span>
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
@@ -928,7 +1087,7 @@ export default function CamionDetailPage({
 
           <div className="flex justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-700">
             <Button type="button" variant="ghost" onClick={() => setIsReparationModalOpen(false)}>Annuler</Button>
-            <Button type="submit" loading={isSubmitting}>Enregistrer l'Intervention</Button>
+            <Button type="submit" loading={isSubmitting}>Enregistrer l&apos;Intervention</Button>
           </div>
         </form>
       </Modal>

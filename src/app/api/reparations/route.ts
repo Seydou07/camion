@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
 import {
   calculCoutTotalReparation,
   calculImpactBudgetReparation,
@@ -11,6 +12,7 @@ import {
   finaliserMaintenancePlanifiee,
   validateBudgetCamion,
 } from "@/lib/budget-server";
+import { canWrite } from "@/lib/rbac";
 
 // GET /api/reparations - Liste les réparations
 export async function GET(request: NextRequest) {
@@ -56,6 +58,11 @@ export async function GET(request: NextRequest) {
 // POST /api/reparations - Ajouter une réparation avec pièces changées
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     if (
@@ -209,6 +216,8 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    await logHistory("create", "reparation", reparation.id, `Réparation ${reparation.type} (${reparation.garage}) d'un montant de ${cout} F`);
+
     return NextResponse.json(reparation, { status: 201 });
   } catch (error) {
     console.error("Erreur POST /api/reparations:", error);
@@ -222,6 +231,11 @@ export async function POST(request: NextRequest) {
 // DELETE /api/reparations - Supprimer une réparation
 export async function DELETE(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const { searchParams } = new URL(request.url);
     const id = searchParams.get("id");
 
@@ -229,7 +243,12 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "id requis" }, { status: 400 });
     }
 
+    const reparation = await prisma.reparation.findUnique({
+      where: { id: parseInt(id) },
+      select: { type: true, garage: true },
+    });
     await prisma.reparation.delete({ where: { id: parseInt(id) } });
+    await logHistory("delete", "reparation", parseInt(id), `Suppression de la réparation (${reparation?.type} - ${reparation?.garage})`);
     return NextResponse.json({ success: true });
   } catch (error) {
     console.error("Erreur DELETE /api/reparations:", error);

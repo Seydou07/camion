@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { calculBudgetConsomme } from "@/lib/budget";
+import type { Prisma } from "@prisma/client";
 
 export const dynamic = "force-dynamic";
 // Activer le caching Vercel pour que la réponse soit instantanée (60 secondes)
@@ -14,11 +15,15 @@ export async function GET(request: NextRequest) {
     const annee = parseInt(anneeStr);
     const camionIdsRaw = searchParams.get("camionIds");
     const camionIds = camionIdsRaw ? camionIdsRaw.split(",").map(Number).filter((n) => !isNaN(n)) : [];
+    const typesRaw = searchParams.get("types");
+    const types = typesRaw ? typesRaw.split(",") : ["carburant", "maintenance"];
+    const showCarburant = types.includes("carburant");
+    const showMaintenance = types.includes("maintenance");
 
     // ========================================================
     // 1. FILTRE TEMPOREL ET CAMION
     // ========================================================
-    const dateFilter: any = {};
+    const dateFilter: Prisma.DateTimeFilter = {};
     if (mois) {
       const m = parseInt(mois);
       dateFilter.gte = new Date(annee, m - 1, 1);
@@ -28,8 +33,8 @@ export async function GET(request: NextRequest) {
       dateFilter.lt = new Date(annee + 1, 0, 1);
     }
 
-    const whereCarburant: any = { dateOperation: dateFilter };
-    const whereReparation: any = { date: dateFilter };
+    const whereCarburant: Prisma.MouvementCarburantWhereInput = { dateOperation: dateFilter };
+    const whereReparation: Prisma.ReparationWhereInput = { date: dateFilter };
 
     if (camionIds.length > 0) {
       whereCarburant.carburant = { camionId: { in: camionIds } };
@@ -52,6 +57,26 @@ export async function GET(request: NextRequest) {
       include: { piecesChangees: true },
     });
 
+    // Fetch TOUS les voyages de la période (consommation réelle)
+    const voyages = await prisma.voyage.findMany({
+      where: {
+        dateDebut: dateFilter,
+        ...(camionIds.length > 0 ? { camionId: { in: camionIds } } : {}),
+      },
+      select: {
+        camionId: true,
+        numeroVoyage: true,
+        destination: true,
+        statut: true,
+        typeCarburant: true,
+        kilometrageDepart: true,
+        kilometrageArrivee: true,
+        montantPrevisionCarburant: true,
+        litresConsommes: true,
+        coutCarburantReel: true,
+      },
+    });
+
     // Fetch TOUS les camions en une requête
     const camions = await prisma.camion.findMany({
       include: { chauffeur: true },
@@ -59,10 +84,14 @@ export async function GET(request: NextRequest) {
     });
 
     // Coût carburant total
-    const coutCarburant = mouvementsCarburant.reduce((sum, m) => sum + m.montant, 0);
+    const coutCarburant = showCarburant
+      ? mouvementsCarburant.reduce((sum, m) => sum + m.montant, 0)
+      : 0;
 
     // Coût réparations total
-    const coutReparations = reparations.reduce((sum, r) => sum + r.cout, 0);
+    const coutReparations = showMaintenance
+      ? reparations.reduce((sum, r) => sum + r.cout, 0)
+      : 0;
 
     // Coût Total Exploitation
     const coutTotalExploitation = coutCarburant + coutReparations;
@@ -89,7 +118,7 @@ export async function GET(request: NextRequest) {
     ];
 
     // Créer un index pour grouper les mouvements et réparations par mois
-    const mouvementsParMois: Record<number, number[]> = {};
+    const mouvementsParMois: Record<number, { montant: number; litres: number }[]> = {};
     const reparationsParMois: Record<number, number[]> = {};
 
     for (let i = 0; i < 12; i++) {
@@ -101,7 +130,7 @@ export async function GET(request: NextRequest) {
     mouvementsCarburant.forEach((m) => {
       const moisM = m.dateOperation.getMonth();
       if (m.dateOperation.getFullYear() === annee) {
-        mouvementsParMois[moisM].push(m.montant);
+        mouvementsParMois[moisM].push({ montant: m.montant, litres: m.litres || 0 });
       }
     });
 
@@ -114,8 +143,8 @@ export async function GET(request: NextRequest) {
     });
 
     for (let i = 0; i < 12; i++) {
-      const carbMois = mouvementsParMois[i].reduce((a, b) => a + b, 0);
-      const repMois = reparationsParMois[i].reduce((a, b) => a + b, 0);
+      const carbMois = showCarburant ? mouvementsParMois[i].reduce((a, m) => a + m.montant, 0) : 0;
+      const repMois = showMaintenance ? reparationsParMois[i].reduce((a, b) => a + b, 0) : 0;
 
       evolutionMensuelle.push({
         name: moisLabels[i],
@@ -131,10 +160,12 @@ export async function GET(request: NextRequest) {
     // Créer des index par camionId pour grouper les données rapidement
     const mouvementsParCamionId: Record<number, typeof mouvementsCarburant> = {};
     const reparationsParCamionId: Record<number, typeof reparations> = {};
+    const voyagesParCamionId: Record<number, typeof voyages> = {};
 
     camions.forEach((c) => {
       mouvementsParCamionId[c.id] = [];
       reparationsParCamionId[c.id] = [];
+      voyagesParCamionId[c.id] = [];
     });
 
     mouvementsCarburant.forEach((m) => {
@@ -150,13 +181,38 @@ export async function GET(request: NextRequest) {
       }
     });
 
+    voyages.forEach((v) => {
+      if (voyagesParCamionId[v.camionId]) {
+        voyagesParCamionId[v.camionId].push(v);
+      }
+    });
+
     const comparatifCamions = camions.map((camion) => {
       const mMoisCamion = mouvementsParCamionId[camion.id] || [];
       const rCamion = reparationsParCamionId[camion.id] || [];
+      const vCamion = voyagesParCamionId[camion.id] || [];
 
-      const carbC = mMoisCamion.reduce((sum, m) => sum + m.montant, 0);
-      const repC = rCamion.reduce((sum, r) => sum + r.cout, 0);
+      const carbC = showCarburant ? mMoisCamion.reduce((sum, m) => sum + m.montant, 0) : 0;
+      const repC = showMaintenance ? rCamion.reduce((sum, r) => sum + r.cout, 0) : 0;
       const coutTotalC = carbC + repC;
+
+      // Litres achetés (tickets / mouvements)
+      const litresAchetes = showCarburant
+        ? mMoisCamion.reduce((sum, m) => sum + (m.litres || 0), 0)
+        : 0;
+
+      // Consommation réelle issue des voyages clôturés
+      let litresConsommesVoyages = 0;
+      let kmParcourus = 0;
+      vCamion.forEach((v) => {
+        litresConsommesVoyages += v.litresConsommes || 0;
+        const km = (v.kilometrageArrivee ?? 0) - v.kilometrageDepart;
+        if (km > 0) kmParcourus += km;
+      });
+      const consoMoyenne =
+        kmParcourus > 0 && litresConsommesVoyages > 0
+          ? Math.round((litresConsommesVoyages / kmParcourus) * 1000) / 10
+          : 0;
 
       const budgetConsomme = calculBudgetConsomme(carbC, rCamion);
 
@@ -173,10 +229,13 @@ export async function GET(request: NextRequest) {
           : "Non assigné",
         kilometrage: camion.kilometrageActuel,
         carburant: carbC,
-        litres: 0,
+        litres: litresAchetes,
         reparation: repC,
         coutTotal: coutTotalC,
-        consoMoyenne: 0,
+        nbVoyages: vCamion.length,
+        litresConsommes: litresConsommesVoyages,
+        kmParcourus,
+        consoMoyenne,
       };
     });
 
@@ -184,9 +243,9 @@ export async function GET(request: NextRequest) {
     // 5. RÉPARTITION DES DÉPENSES
     // ========================================================
     const repartitionCharges = [
-      { name: "Carburant", value: coutCarburant },
-      { name: "Maintenance", value: coutReparations },
-    ].filter((c) => c.value > 0);
+      ...(showCarburant && coutCarburant > 0 ? [{ name: "Carburant", value: coutCarburant }] : []),
+      ...(showMaintenance && coutReparations > 0 ? [{ name: "Maintenance", value: coutReparations }] : []),
+    ];
 
     // ========================================================
     // 6. FRÉQUENCE CARBURANT ET MAINTENANCE (OPTIMISÉ)
@@ -195,22 +254,22 @@ export async function GET(request: NextRequest) {
     const frequenceMaintenance = [];
 
     for (let i = 0; i < 12; i++) {
-      const debutMois = new Date(annee, i, 1);
-      const finMois = new Date(annee, i + 1, 1);
-
-      const nMois = mouvementsParMois[i].length;
-      const montantMois = mouvementsParMois[i].reduce((a, b) => a + b, 0);
+      const nMois = showCarburant ? mouvementsParMois[i].length : 0;
+      const montantMois = showCarburant ? mouvementsParMois[i].reduce((a, m) => a + m.montant, 0) : 0;
+      const litresMois = showCarburant ? mouvementsParMois[i].reduce((a, m) => a + m.litres, 0) : 0;
       frequenceCarburant.push({
         name: moisLabels[i],
         pleins: nMois,
-        litres: 0,
+        litres: litresMois,
         montant: montantMois,
       });
 
-      const nRMois = reparationsParMois[i].length;
+      const nRMois = showMaintenance ? reparationsParMois[i].length : 0;
+      const montantRMois = showMaintenance ? reparationsParMois[i].reduce((a, b) => a + b, 0) : 0;
       frequenceMaintenance.push({
         name: moisLabels[i],
         interventions: nRMois,
+        montant: montantRMois,
       });
     }
 
@@ -232,6 +291,27 @@ export async function GET(request: NextRequest) {
     const budgetConsommeGlobal = coutCarburant + coutReparations;
     const budgetRestantGlobal = budgetGlobal - budgetConsommeGlobal;
 
+    // ========================================================
+    // 8. STATISTIQUES VOYAGES (consommation réelle)
+    // ========================================================
+    const voyagesTermines = voyages.filter((v) => v.statut === "CLOTURE");
+    const statsVoyages = {
+      nombre: voyages.length,
+      nombreTermines: voyagesTermines.length,
+      litresAchetesTotal: mouvementsCarburant.reduce((sum, m) => sum + (m.litres || 0), 0),
+      litresConsommesTotal: voyages.reduce((sum, v) => sum + (v.litresConsommes || 0), 0),
+      budgetPrevisionTotal: voyages.reduce((sum, v) => sum + v.montantPrevisionCarburant, 0),
+      coutReelTotal: voyages.reduce((sum, v) => sum + (v.coutCarburantReel || 0), 0),
+    };
+
+    const dotationTotale = camions.reduce((sum, c) => sum + (c.dotationAnnuelle || 0), 0);
+
+    const budgetParVehicule = comparatifCamions.map((c) => ({
+      immatriculation: c.immatriculation,
+      dotation: c.dotationAnnuelle,
+      consomme: c.budgetConsomme,
+    }));
+
     return NextResponse.json({
       coutCarburant,
       coutReparations,
@@ -247,6 +327,9 @@ export async function GET(request: NextRequest) {
       budgetGlobal,
       budgetConsommeGlobal,
       budgetRestantGlobal,
+      dotationTotale,
+      budgetParVehicule,
+      statsVoyages,
     });
   } catch (error) {
     console.error("Erreur GET /api/rapports:", error);

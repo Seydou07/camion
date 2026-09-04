@@ -14,6 +14,11 @@ export default function ParametresPage() {
   const [alertsVisiteJours, setAlertsVisiteJours] = useState("30");
   const [savingAlerts, setSavingAlerts] = useState(false);
 
+  // Fuel prices
+  const [prixDiesel, setPrixDiesel] = useState("");
+  const [prixSuper91, setPrixSuper91] = useState("");
+  const [savingPrices, setSavingPrices] = useState(false);
+
   // Toast
   const [toast, setToast] = useState<{ message: string; type: "success" | "error" } | null>(null);
 
@@ -24,6 +29,8 @@ export default function ParametresPage() {
         if (data["alerts_vidange_km"]) setAlertsVidangeKm(data["alerts_vidange_km"]);
         if (data["alerts_assurance_jours"]) setAlertsAssuranceJours(data["alerts_assurance_jours"]);
         if (data["alerts_visite_jours"]) setAlertsVisiteJours(data["alerts_visite_jours"]);
+        if (data["prix_litre_diesel"]) setPrixDiesel(data["prix_litre_diesel"]);
+        if (data["prix_litre_super91"]) setPrixSuper91(data["prix_litre_super91"]);
       })
       .catch(() => {});
   }, []);
@@ -52,6 +59,29 @@ export default function ParametresPage() {
     }
   };
 
+  const handleSavePrices = async () => {
+    setSavingPrices(true);
+    try {
+      const res = await fetch("/api/parametres", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prix_litre_diesel: prixDiesel || "0",
+          prix_litre_super91: prixSuper91 || "0",
+        }),
+      });
+      if (res.ok) {
+        setToast({ message: "Prix du litre mis à jour", type: "success" });
+      } else {
+        setToast({ message: "Erreur lors de la sauvegarde", type: "error" });
+      }
+    } catch {
+      setToast({ message: "Erreur lors de la sauvegarde", type: "error" });
+    } finally {
+      setSavingPrices(false);
+    }
+  };
+
   return (
     <div className="max-w-3xl mx-auto space-y-8 page-enter pb-12">
       {/* Appearance */}
@@ -63,7 +93,7 @@ export default function ParametresPage() {
             </svg>
           </div>
           <div>
-            <h2 className="text-lg font-black text-slate-800 dark:text-slate-100">Thème de l'application</h2>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Thème de l'application</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">Choisissez entre le thème clair et le thème sombre.</p>
           </div>
         </div>
@@ -106,7 +136,7 @@ export default function ParametresPage() {
             </svg>
           </div>
           <div>
-            <h2 className="text-lg font-black text-slate-800 dark:text-slate-100">Seuils d'alerte</h2>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Seuils d'alerte</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400">Configurez les seuils qui déclenchent les alertes sur le tableau de bord et les fiches véhicules.</p>
           </div>
         </div>
@@ -180,9 +210,56 @@ export default function ParametresPage() {
           <Button
             onClick={handleSaveAlerts}
             loading={savingAlerts}
-            className="bg-fleet-blue hover:bg-fleet-blue-dark border-none shadow-lg shadow-fleet-blue/30 text-white"
+            className="bg-fleet-blue hover:bg-fleet-blue-dark border-none text-white"
           >
             Sauvegarder les seuils
+          </Button>
+        </div>
+      </div>
+
+      {/* Fuel Prices */}
+      <div className="bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-800 shadow-sm rounded-2xl p-8">
+        <div className="flex items-center gap-3 mb-2">
+          <div className="w-10 h-10 rounded-xl bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center">
+            <svg className="w-5 h-5 text-emerald-600 dark:text-emerald-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M15.362 5.214A8.252 8.252 0 0112 21 8.25 8.25 0 016.038 7.048 8.287 8.287 0 009 9.6a8.983 8.983 0 013.361-6.867 8.21 8.21 0 003 2.48z" />
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 18a3.75 3.75 0 00.495-7.467 5.99 5.99 0 00-1.925 3.546 5.974 5.974 0 01-2.133-1A3.75 3.75 0 0012 18z" />
+            </svg>
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-800 dark:text-slate-100">Prix du carburant</h2>
+            <p className="text-sm text-slate-500 dark:text-slate-400">Prix unitaire par litre utilisés pour calculer automatiquement la consommation à la clôture des voyages.</p>
+          </div>
+        </div>
+
+        <div className="mt-8 space-y-4">
+          <div className="p-5 rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 grid grid-cols-2 gap-4">
+            <Input
+              label="Diesel (F CFA / litre)"
+              type="number"
+              step="1"
+              placeholder="Ex: 950"
+              value={prixDiesel}
+              onChange={(e) => setPrixDiesel(e.target.value)}
+            />
+            <Input
+              label="Super 91 (F CFA / litre)"
+              type="number"
+              step="1"
+              placeholder="Ex: 1050"
+              value={prixSuper91}
+              onChange={(e) => setPrixSuper91(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="mt-6 flex justify-end">
+          <Button
+            onClick={handleSavePrices}
+            loading={savingPrices}
+            className="bg-emerald-600 hover:bg-emerald-700 border-none text-white"
+          >
+            Sauvegarder les prix
           </Button>
         </div>
       </div>

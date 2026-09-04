@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
+import { canWrite } from "@/lib/rbac";
 
 export async function GET(request: NextRequest) {
   try {
@@ -28,6 +30,11 @@ export async function GET(request: NextRequest) {
 
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     if (!body.cle || body.valeur === undefined) {
@@ -50,6 +57,8 @@ export async function POST(request: NextRequest) {
       },
     });
 
+    await logHistory("update", "parametre", undefined, `Paramètre « ${body.cle} » défini à « ${String(body.valeur)} »`);
+
     return NextResponse.json(parametre, { status: 200 });
   } catch (error) {
     console.error("Erreur POST /api/parametres:", error);
@@ -62,6 +71,11 @@ export async function POST(request: NextRequest) {
 
 export async function PUT(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     if (!body || typeof body !== "object") {
@@ -81,6 +95,8 @@ export async function PUT(request: NextRequest) {
       });
       results.push({ cle: p.cle, valeur: p.valeur });
     }
+
+    await logHistory("update", "parametre", undefined, `Mise à jour des paramètres : ${results.map((r) => r.cle).join(", ")}`);
 
     return NextResponse.json({ success: true, updated: results });
   } catch (error) {

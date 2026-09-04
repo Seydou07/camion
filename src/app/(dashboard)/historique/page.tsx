@@ -1,10 +1,12 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import useSWR from "swr";
 import {
   Button,
   Modal,
 } from "@/components/ui";
+import { fetcher } from "@/lib/fetcher";
 
 const CATEGORIES = [
   { id: "all", label: "Tout" },
@@ -12,7 +14,10 @@ const CATEGORIES = [
   { id: "chauffeur", label: "Chauffeurs" },
   { id: "carburant", label: "Carburant" },
   { id: "maintenance", label: "Maintenance" },
+  { id: "reparation", label: "Réparations" },
   { id: "voyage", label: "Voyages" },
+  { id: "carte-carburant", label: "Cartes carburant" },
+  { id: "parametre", label: "Paramètres" },
 ];
 
 const getEntityIcon = (entity: string) => {
@@ -70,42 +75,37 @@ const getActionLabel = (action: string) => {
 };
 
 export default function HistoryPage() {
-  const [logs, setLogs] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [search, setSearch] = useState("");
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
   const [selectedLog, setSelectedLog] = useState<any>(null);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  const fetchHistory = () => {
-    setLoading(true);
-    fetch("/api/history")
-      .then((res) => res.json())
-      .then((data) => {
-        let filtered = data;
-        if (selectedCategory !== "all") {
-          filtered = data.filter((l: any) => l.entity === selectedCategory);
-        }
-        if (search) {
-          const searchLower = search.toLowerCase();
-          filtered = filtered.filter((l: any) => 
-            (l.details?.toLowerCase().includes(searchLower) || 
-            (l.user?.name?.toLowerCase().includes(searchLower)) ||
-            (l.action?.toLowerCase().includes(searchLower)))
-          )
-        }
-        setLogs(filtered);
-        setLoading(false);
-      })
-      .catch((err) => {
-        console.error(err);
-        setLoading(false);
-      });
-  };
+  // Debounce de la recherche (400 ms)
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
   useEffect(() => {
-    fetchHistory();
-  }, [selectedCategory, search]);
+    setPage(1);
+  }, [selectedCategory, debouncedSearch]);
+
+  const historyQuery = new URLSearchParams();
+  if (selectedCategory !== "all") historyQuery.append("entity", selectedCategory);
+  if (debouncedSearch) historyQuery.append("search", debouncedSearch);
+  historyQuery.append("page", String(page));
+
+  const { data: historyData, isLoading: loading } = useSWR<{ logs: any[]; total: number }>(
+    `/api/history?${historyQuery.toString()}`,
+    fetcher
+  );
+  const logs = Array.isArray(historyData?.logs) ? historyData!.logs : [];
+  const total = historyData?.total || 0;
+
+  const totalPages = Math.max(Math.ceil(total / pageSize), 1);
 
   const getInitials = (name: string) => {
     return name
@@ -142,9 +142,9 @@ export default function HistoryPage() {
               <button
                 key={cat.id}
                 onClick={() => setSelectedCategory(cat.id)}
-                className={`flex items-center gap-2 h-10 px-4 rounded-xl text-[10px] font-black uppercase transition-all duration-300 border ${
+                className={`flex items-center gap-2 h-10 px-4 rounded-xl text-[10px] font-bold uppercase transition-all duration-300 border ${
                   selectedCategory === cat.id
-                    ? "bg-fleet-blue text-white shadow-lg shadow-fleet-blue/20"
+                    ? "bg-fleet-blue text-white"
                     : "bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700"
                 }`}
               >
@@ -185,7 +185,7 @@ export default function HistoryPage() {
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6l4 2M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
           </div>
-          <h3 className="text-lg font-black text-slate-700 dark:text-slate-200 mb-1">
+          <h3 className="text-lg font-bold text-slate-700 dark:text-slate-200 mb-1">
             Aucune activité enregistrée
           </h3>
           <p className="text-sm text-slate-400">
@@ -215,7 +215,7 @@ export default function HistoryPage() {
                     {/* Card header */}
                     <div className="flex items-start justify-between mb-3">
                       <div className="flex items-center gap-3">
-                        <span className="px-3 py-1 bg-fleet-blue/10 text-fleet-blue text-[10px] font-black uppercase rounded-xl">
+                        <span className="px-3 py-1 bg-fleet-blue/10 text-fleet-blue text-[10px] font-bold uppercase rounded-xl">
                           {log.entity.charAt(0).toUpperCase() + log.entity.slice(1)}
                         </span>
                         <span className="text-xs font-semibold text-slate-400 uppercase">
@@ -235,7 +235,7 @@ export default function HistoryPage() {
                       <div className="flex items-center gap-2">
                         {log.user ? (
                           <>
-                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-fleet-blue/10 to-fleet-blue/5 flex items-center justify-center text-fleet-blue text-xs font-black">
+                            <div className="w-8 h-8 rounded-full bg-gradient-to-br from-fleet-blue/10 to-fleet-blue/5 flex items-center justify-center text-fleet-blue text-xs font-bold">
                               {getInitials(log.user.name)}
                             </div>
                             <span className="text-xs font-semibold text-slate-600">
@@ -244,7 +244,7 @@ export default function HistoryPage() {
                           </>
                         ) : (
                           <>
-                            <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 text-xs font-black">
+                            <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-400 text-xs font-bold">
                               S
                             </div>
                             <span className="text-xs font-semibold text-slate-400">
@@ -262,6 +262,36 @@ export default function HistoryPage() {
         </div>
       )}
 
+      {/* Pagination */}
+      {!loading && total > 0 && totalPages > 1 && (
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
+          <p className="text-xs text-slate-400 font-semibold">
+            {total} opération(s) — page {page} / {totalPages}
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setPage(Math.max(page - 1, 1))}
+              disabled={page <= 1}
+              className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed"
+            >
+              ← Précédent
+            </button>
+            <button
+              type="button"
+              onClick={() => setPage(Math.min(page + 1, totalPages))}
+              disabled={page >= totalPages}
+              className="h-9 px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold text-slate-600 dark:text-slate-300 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:cursor-not-allowed"
+            >
+              Suivant →
+            </button>
+          </div>
+        </div>
+      )}
+      {!loading && total === 0 && (
+        <p className="text-xs text-slate-400 text-center">Aucun résultat pour cette recherche.</p>
+      )}
+
       {/* Details modal */}
       <Modal
         isOpen={isModalOpen}
@@ -275,7 +305,7 @@ export default function HistoryPage() {
                 {getEntityIcon(selectedLog.entity)}
               </div>
               <div>
-                <h3 className="text-lg font-black text-slate-800 dark:text-slate-200">
+                <h3 className="text-lg font-bold text-slate-800 dark:text-slate-200">
                   {getActionLabel(selectedLog.action)}
                 </h3>
                 <p className="text-xs text-slate-400">
@@ -311,7 +341,7 @@ export default function HistoryPage() {
               <div className="flex items-center gap-3 p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700">
                 {selectedLog.user ? (
                   <>
-                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-fleet-blue/10 to-fleet-blue/5 flex items-center justify-center text-fleet-blue text-sm font-black">
+                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-fleet-blue/10 to-fleet-blue/5 flex items-center justify-center text-fleet-blue text-sm font-bold">
                       {getInitials(selectedLog.user.name)}
                     </div>
                     <div>
@@ -321,7 +351,7 @@ export default function HistoryPage() {
                   </>
                 ) : (
                   <>
-                    <div className="w-10 h-10 rounded-2xl bg-slate-200 flex items-center justify-center text-slate-500 text-sm font-black">
+                    <div className="w-10 h-10 rounded-2xl bg-slate-200 flex items-center justify-center text-slate-500 text-sm font-bold">
                       S
                     </div>
                     <div>

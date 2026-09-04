@@ -54,6 +54,15 @@ const menuItems = [
     ),
   },
   {
+    label: "Documents",
+    href: "/documents",
+    icon: (
+      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
+        <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 12.75V12A2.25 2.25 0 014.5 9.75h15A2.25 2.25 0 0121.75 12v.75m-8.69-6.44l-2.12-2.12a1.5 1.5 0 00-1.061-.44H4.5A2.25 2.25 0 002.25 6v12a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9a2.25 2.25 0 00-2.25-2.25h-5.379a1.5 1.5 0 01-1.06-.44z" />
+      </svg>
+    ),
+  },
+  {
     label: "Utilisateurs",
     href: "/utilisateurs",
     icon: (
@@ -125,6 +134,8 @@ function getBreadcrumbs(pathname: string) {
     crumbs.push({ label: "Voyages", href: "/voyages" });
   } else if (segments[0] === "chauffeurs") {
     crumbs.push({ label: "Chauffeurs", href: "/chauffeurs" });
+  } else if (segments[0] === "documents") {
+    crumbs.push({ label: "Documents", href: "/documents" });
   } else if (segments[0] === "utilisateurs") {
     crumbs.push({ label: "Utilisateurs", href: "/utilisateurs" });
   } else if (segments[0] === "maintenance") {
@@ -147,6 +158,7 @@ function getPageTitle(pathname: string) {
   if (pathname === "/carburant") return "Suivi carburant";
   if (pathname === "/voyages") return "Suivi des voyages";
   if (pathname === "/chauffeurs") return "Gestion des chauffeurs";
+  if (pathname === "/documents") return "Centre de documents";
   if (pathname === "/utilisateurs") return "Gestion des utilisateurs";
   if (pathname === "/maintenance") return "Planification de la maintenance";
   if (pathname === "/rapports") return "Rapports et analyses";
@@ -211,6 +223,24 @@ export function DashboardShell({
   const breadcrumbs = getBreadcrumbs(pathname);
   const pageTitle = getPageTitle(pathname);
 
+  const role = (session?.user as any)?.role as string | undefined;
+  const isAdminUser = role === "admin";
+  const isGestionnaire = role === "gestionnaire";
+  const readonly = role === "utilisateur";
+
+  // Filtrer le menu selon le rôle (les opérations mutables restent bloquées côté API)
+  const filteredMenuItems = menuItems.filter((item) => {
+    if (item.href === "/utilisateurs") return isAdminUser;
+    if (item.href === "/documents") return !readonly;
+    return true;
+  });
+
+  const filteredBottomMenuItems = bottomMenuItems.filter((item) => {
+    if (item.href === "/historique") return !readonly;
+    if (item.href === "/parametres") return !readonly;
+    return true;
+  });
+
   useEffect(() => {
     if (status === "unauthenticated") {
       router.push("/login");
@@ -252,17 +282,13 @@ export function DashboardShell({
         darkMode ? "bg-slate-900 border-slate-800" : "bg-white border-slate-100/80"
       )}>
         {/* Logo */}
-        <div className="px-6 py-6">
-          <Link href="/" className="flex items-center gap-3 group">
-            <div className="w-9 h-9 rounded-xl bg-fleet-blue text-white flex items-center justify-center shadow-lg group-hover:scale-105 transition-transform">
-              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M8.25 18.75a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h6m-9 0H3.375a1.125 1.125 0 01-1.125-1.125V14.25m17.25 4.5a1.5 1.5 0 01-3 0m3 0a1.5 1.5 0 00-3 0m3 0h1.125c.621 0 1.129-.504 1.09-1.124a17.902 17.902 0 00-3.213-9.193 2.056 2.056 0 00-1.58-.86H14.25M16.5 18.75h-2.25m0-11.177v-.958c0-.568-.422-1.048-.987-1.106a48.554 48.554 0 00-10.026 0 1.106 1.106 0 00-.987 1.106v7.635m12-6.677v6.677m0 4.5v-4.5m0 0h-12" />
-              </svg>
-            </div>
-            <div>
-              <h1 className={cn("text-lg font-black tracking-tight leading-tight", darkMode ? "text-white" : "text-fleet-blue")}>FleetGuardian</h1>
-              <p className="text-[10px] font-bold uppercase tracking-tight text-slate-500">Gestion de flotte</p>
-            </div>
+        <div className="px-4 pt-5 pb-2">
+          <Link href="/" className="block w-fit">
+            <img
+              src="/logo.png"
+              alt="FleetGuardian"
+              className="h-10 w-auto max-w-full object-contain"
+            />
           </Link>
         </div>
 
@@ -273,7 +299,7 @@ export function DashboardShell({
 
         {/* Navigation */}
         <nav className="flex-1 px-3 space-y-1 overflow-y-auto">
-          {menuItems.map((item) => {
+          {filteredMenuItems.map((item) => {
             const isActive = pathname === item.href || (item.href !== "/" && pathname.startsWith(item.href));
             return <NavItem key={item.href} item={item} isActive={isActive} darkMode={darkMode} />;
           })}
@@ -284,7 +310,7 @@ export function DashboardShell({
             <p className="text-[10px] font-bold uppercase tracking-[0.15em] mt-4 text-slate-400">Système</p>
           </div>
 
-          {bottomMenuItems.map((item) => {
+          {filteredBottomMenuItems.map((item) => {
             const isActive = pathname === item.href;
             return <NavItem key={item.href} item={item} isActive={isActive} darkMode={darkMode} />;
           })}
@@ -301,7 +327,7 @@ export function DashboardShell({
                 {session.user?.name || "Admin"}
               </p>
               <p className="text-[11px] text-slate-400 truncate">
-                {session.user?.email || "Administrateur"}
+                {role === "admin" ? "Administrateur" : role === "gestionnaire" ? "Gestionnaire" : role === "utilisateur" ? "Utilisateur (lecture)" : session.user?.email || "Administrateur"}
               </p>
             </div>
           </div>

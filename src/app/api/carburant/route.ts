@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { logHistory } from "@/lib/history";
 import { recalculerBudgetCamion, validateBudgetCamion } from "@/lib/budget-server";
+import { canWrite } from "@/lib/rbac";
 
 function toNumber(value: unknown) {
   if (value === null || value === undefined || value === "") return null;
@@ -79,6 +81,11 @@ export async function GET(request: NextRequest) {
 // POST /api/carburant - Crée un dossier carburant hors voyage avec un premier ticket
 export async function POST(request: NextRequest) {
   try {
+    const canEdit = await canWrite();
+    if (!canEdit) {
+      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    }
+
     const body = await request.json();
 
     const camionId = toNumber(body.camionId);
@@ -197,6 +204,8 @@ export async function POST(request: NextRequest) {
     });
 
     await recalculerBudgetCamion(camionId);
+
+    await logHistory("create", "carburant", dossier.id, `Ticket carburant de ${montant} F ajouté (${litres ?? 0} L)`);
 
     const dossierComplet = await prisma.carburant.findUnique({
       where: { id: dossier.id },
