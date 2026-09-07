@@ -133,26 +133,11 @@ export async function POST(request: NextRequest) {
 
     const initialKm = body.kilometrageActuel ? parseInt(body.kilometrageActuel) : 0;
     const cid = body.chauffeurId ? parseInt(body.chauffeurId) : null;
-    const aid = body.apprentiId ? parseInt(body.apprentiId) : null;
 
     // Si un chauffeur est sélectionné, on vérifie s'il est déjà lié à un autre camion pour le libérer
     if (cid) {
       await prisma.camion.updateMany({
         where: { chauffeurId: cid },
-        data: { chauffeurId: null },
-      });
-      await prisma.camion.updateMany({
-        where: { apprentiId: cid },
-        data: { apprentiId: null },
-      });
-    }
-    if (aid) {
-      await prisma.camion.updateMany({
-        where: { apprentiId: aid },
-        data: { apprentiId: null },
-      });
-      await prisma.camion.updateMany({
-        where: { chauffeurId: aid },
         data: { chauffeurId: null },
       });
     }
@@ -180,7 +165,6 @@ export async function POST(request: NextRequest) {
         compagnieAssurance: body.compagnieAssurance || null,
         notes: body.notes || null,
         chauffeurId: cid,
-        apprentiId: aid,
       },
     });
 

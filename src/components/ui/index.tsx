@@ -265,6 +265,143 @@ export const Select = React.forwardRef<HTMLDivElement, SelectProps>(
 Select.displayName = "Select";
 
 // ==========================================
+// MULTI-SELECT (LISTE DÉROULANTE À COCHER)
+// ==========================================
+interface MultiSelectProps {
+  label?: string;
+  error?: string;
+  options: { value: string; label: string }[];
+  selected: string[];
+  onChange: (values: string[]) => void;
+  placeholder?: string;
+  emptyMessage?: string;
+  disabled?: boolean;
+  className?: string;
+}
+
+export const MultiSelect = React.forwardRef<HTMLDivElement, MultiSelectProps>(
+  ({ label, error, options, selected, onChange, placeholder, emptyMessage, disabled, className }, ref) => {
+    const [isOpen, setIsOpen] = React.useState(false);
+    const [searchTerm, setSearchTerm] = React.useState("");
+
+    const filteredOptions = options.filter((opt) =>
+      opt.label.toLowerCase().includes(searchTerm.toLowerCase())
+    );
+
+    const dropdownRef = React.useRef<HTMLDivElement>(null);
+    React.useEffect(() => {
+      const handleClickOutside = (event: MouseEvent) => {
+        if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
+          setIsOpen(false);
+          setSearchTerm("");
+        }
+      };
+      document.addEventListener("mousedown", handleClickOutside);
+      return () => document.removeEventListener("mousedown", handleClickOutside);
+    }, []);
+
+    const toggleValue = (optValue: string) => {
+      if (selected.includes(optValue)) {
+        onChange(selected.filter((v) => v !== optValue));
+      } else {
+        onChange([...selected, optValue]);
+      }
+    };
+
+    const selectedLabels = options
+      .filter((opt) => selected.includes(opt.value))
+      .map((opt) => opt.label);
+
+    const summary =
+      selectedLabels.length === 0
+        ? placeholder || "Sélectionner..."
+        : selectedLabels.length <= 2
+        ? selectedLabels.join(", ")
+        : `${selectedLabels.length} sélectionnés`;
+
+    return (
+      <div className="space-y-1.5 w-full" ref={ref}>
+        {label && (
+          <label className="block text-[10px] font-black uppercase text-slate-400 dark:text-slate-500 ml-1">
+            {label}
+          </label>
+        )}
+        <div className="relative" ref={dropdownRef}>
+          <button
+            type="button"
+            onClick={() => !disabled && setIsOpen(!isOpen)}
+            disabled={disabled}
+            className={cn(
+              "w-full h-9 px-4 pr-10 rounded-xl border text-left transition-all duration-300 focus:outline-none focus:ring-2 focus:ring-fleet-blue/20 focus:border-fleet-blue hover:border-slate-300 cursor-pointer",
+              disabled ? "bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed dark:bg-slate-800 dark:border-slate-700 dark:text-slate-500" : "bg-white border-slate-200 text-slate-800 dark:bg-slate-900 dark:border-slate-700 dark:text-slate-200",
+              error && "border-red-300 focus:border-red-500 focus:ring-red-500/10 dark:border-red-700 dark:focus:border-red-500",
+              className
+            )}
+          >
+            <span className={cn("text-xs font-bold truncate", selectedLabels.length === 0 && "text-slate-400 dark:text-slate-500 font-medium")}>
+              {summary}
+            </span>
+          </button>
+          <div className="absolute inset-y-0 right-0 flex items-center pr-3 pointer-events-none text-slate-400 dark:text-slate-500">
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
+            </svg>
+          </div>
+
+          {isOpen && !disabled && (
+            <div className="absolute z-50 w-full mt-1 bg-white dark:bg-slate-900 rounded-xl shadow-xl border border-slate-200 dark:border-slate-700 overflow-hidden">
+              <div className="p-2 border-b border-slate-100 dark:border-slate-800">
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="Rechercher..."
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  className="w-full h-8 px-3 text-xs rounded-lg border border-slate-200 bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-fleet-blue/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                />
+              </div>
+
+              <div className="max-h-60 overflow-y-auto">
+                {filteredOptions.length === 0 ? (
+                  <div className="px-4 py-3 text-xs text-slate-500 dark:text-slate-400 text-center">
+                    {emptyMessage || "Aucune option trouvée"}
+                  </div>
+                ) : (
+                  filteredOptions.map((opt) => {
+                    const checked = selected.includes(opt.value);
+                    return (
+                      <label
+                        key={opt.value}
+                        className={cn(
+                          "flex items-center gap-2.5 w-full px-4 py-2.5 text-left text-xs font-medium transition-colors cursor-pointer",
+                          checked
+                            ? "bg-fleet-blue/10 text-fleet-blue dark:bg-fleet-blue/20 dark:text-fleet-blue-light"
+                            : "text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800"
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleValue(opt.value)}
+                          className="w-4 h-4 accent-fleet-blue cursor-pointer flex-shrink-0"
+                        />
+                        <span className="font-bold truncate">{opt.label}</span>
+                      </label>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+        {error && <p className="text-xs text-red-500 font-medium dark:text-red-400">{error}</p>}
+      </div>
+    );
+  }
+);
+MultiSelect.displayName = "MultiSelect";
+
+// ==========================================
 // TEXTAREA
 // ==========================================
 interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextAreaElement> {

@@ -79,6 +79,45 @@ export default function CarburantPage() {
   const [selectedDossier, setSelectedDossier] = useState<Dossier | null>(null);
   const [isAddMovementModalOpen, setIsAddMovementModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Aperçu A4 de la fiche dossier carburant
+  const [ficheDossier, setFicheDossier] = useState<Dossier | null>(null);
+  const [fichePdfUrl, setFichePdfUrl] = useState<string | null>(null);
+  const [ficheLoading, setFicheLoading] = useState(false);
+
+  const handleVoirFiche = async (dossier: Dossier) => {
+    setFicheDossier(dossier);
+    setFicheLoading(true);
+    try {
+      const res = await fetch(`/api/carburant/${dossier.id}/fiche`);
+      if (!res.ok) throw new Error();
+      const blob = await res.blob();
+      setFichePdfUrl(URL.createObjectURL(blob));
+    } catch {
+      setToastMessage("Erreur lors de la génération de la fiche PDF");
+      setToastType("error");
+      setShowToast(true);
+      setFicheDossier(null);
+    } finally {
+      setFicheLoading(false);
+    }
+  };
+
+  const handleFermerFiche = () => {
+    if (fichePdfUrl) URL.revokeObjectURL(fichePdfUrl);
+    setFichePdfUrl(null);
+    setFicheDossier(null);
+  };
+
+  const handleTelechargerFiche = () => {
+    if (!fichePdfUrl || !ficheDossier) return;
+    const a = document.createElement("a");
+    a.href = fichePdfUrl;
+    a.download = `Dossier_Carburant_${ficheDossier.id}.pdf`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
      
   // Receipt-only upload (attach to existing movement)
   const [isAddRecuModalOpen, setIsAddRecuModalOpen] = useState(false);
@@ -558,7 +597,7 @@ export default function CarburantPage() {
       <Modal
         isOpen={Boolean(selectedDossier)}
         onClose={() => setSelectedDossier(null)}
-        title="Fiche Carburant Voyage"
+        title={selectedDossier?.voyage ? `Dossier carburant — Voyage ${selectedDossier.voyage.numeroVoyage}` : "Dossier carburant"}
         size="xl"
       >
         {selectedDossier && (
@@ -566,80 +605,65 @@ export default function CarburantPage() {
             {/* Header Section */}
             <div className="flex items-center justify-between p-4 bg-slate-50 dark:bg-slate-800/50 rounded-2xl border border-slate-100 dark:border-slate-700 shrink-0">
               <div className="flex items-center gap-4">
-                <div className="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 flex items-center justify-center">
-                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-                  </svg>
+                <div className="w-12 h-12 rounded-xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 text-fleet-blue flex items-center justify-center font-bold text-sm shrink-0">
+                  {selectedDossier.camion?.immatriculation?.slice(-2) || "—"}
                 </div>
-                <div>
-                  <h4 className="text-lg font-bold text-slate-800 dark:text-slate-100 tracking-tight uppercase">Dossier #{selectedDossier.id}</h4>
-                  <p className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide">Voyage {selectedDossier.voyage?.numeroVoyage} • {selectedDossier.camion?.immatriculation}</p>
+                <div className="min-w-0">
+                  <h4 className="text-lg font-bold text-slate-800 dark:text-slate-100 tracking-tight">
+                    {selectedDossier.camion?.immatriculation} <span className="text-slate-400 dark:text-slate-500 font-semibold text-sm">— Dossier #{selectedDossier.id}</span>
+                  </h4>
+                  <p className="text-xs font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wide truncate">
+                    {selectedDossier.camion?.marque} {selectedDossier.camion?.modele}
+                    {selectedDossier.voyage ? ` • Voyage ${selectedDossier.voyage.numeroVoyage}` : " • Dossier libre"}
+                  </p>
                 </div>
               </div>
-              <div className="flex flex-col items-end gap-1.5">
+              <div className="flex flex-col items-end gap-1.5 shrink-0">
                 {getStatusBadge(selectedDossier.statut)}
                 <span className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-wider">Créé le {formatDate(selectedDossier.createdAt)}</span>
               </div>
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Left Side: Summary & Progress (4 cols) */}
-              <div className="lg:col-span-4 space-y-6 overflow-y-auto pr-1">
-                <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 shadow-sm space-y-6">
-                  <h4 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 border-b border-slate-50 pb-3">Récapitulatif Carburant</h4>
-                  
-                  <div className="space-y-4">
-                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700">
-                      <p className="text-[9px] font-bold text-slate-400 dark:text-slate-500 uppercase mb-1">Budget Total Véhicule</p>
-                      <p className="text-lg font-bold text-slate-700 dark:text-slate-200">{formatMontant(getBudgetVehiculeTotal(selectedDossier))}</p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-100">
-                      <p className="text-[9px] font-bold text-rose-400 uppercase mb-1">Budget Consommé Voyage</p>
-                      <p className="text-lg font-bold text-rose-600">{formatMontant(selectedDossier.totalDepenses)}</p>
-                    </div>
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-100">
-                      <p className="text-[9px] font-bold text-amber-500 uppercase mb-1">Compléments Carburant</p>
-                      <p className="text-lg font-bold text-amber-600">{formatMontant(selectedDossier.totalComplements || 0)}</p>
-                    </div>
-                    <div className={`p-3 rounded-xl border ${getBudgetVehiculeRestant(selectedDossier) < 0 ? 'bg-red-50 border-red-100' : 'bg-emerald-50 border-emerald-100'}`}>
-                      <p className={`text-[9px] font-bold uppercase mb-1 ${getBudgetVehiculeRestant(selectedDossier) < 0 ? 'text-red-400' : 'text-emerald-400'}`}>Budget Restant Véhicule</p>
-                      <p className={`text-lg font-bold ${getBudgetVehiculeRestant(selectedDossier) < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-                        {formatMontant(getBudgetVehiculeRestant(selectedDossier))}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-2 pt-2">
-                    <div className="flex justify-between items-center text-[10px] font-bold uppercase">
-                      <span className="text-slate-400 tracking-wide">Utilisation budget véhicule</span>
-                      <span className={getUtilisationBudgetVehicule(selectedDossier) >= 100 ? 'text-red-500' : 'text-fleet-blue'}>
-                        {getUtilisationBudgetVehicule(selectedDossier)}%
-                      </span>
-                    </div>
-                    <div className="w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden shadow-inner">
-                      <div 
-                        className={`h-full transition-all duration-700 ${
-                          getUtilisationBudgetVehicule(selectedDossier) >= 100 ? 'bg-red-500' : 'bg-fleet-blue'
-                        }`}
+              {/* Left Side: Budget véhicule (4 cols) */}
+              <div className="lg:col-span-4">
+                <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 shadow-sm overflow-hidden">
+                  {/* Chiffre clé */}
+                  <div className="p-6 pb-5 border-b border-slate-100 dark:border-slate-800">
+                    <h4 className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500 mb-3">Budget véhicule</h4>
+                    <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500">
+                      {getBudgetVehiculeRestant(selectedDossier) < 0 ? "Dépassement" : "Restant sur dotation annuelle"}
+                    </p>
+                    <p className={`text-3xl font-bold tracking-tight mt-1 ${getBudgetVehiculeRestant(selectedDossier) < 0 ? "text-rose-500" : "text-emerald-600"}`}>
+                      {formatMontant(getBudgetVehiculeRestant(selectedDossier))}
+                    </p>
+                    <div className="mt-4 w-full h-2 bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden shadow-inner">
+                      <div
+                        className={`h-full transition-all duration-700 ${getUtilisationBudgetVehicule(selectedDossier) >= 100 ? "bg-rose-500" : "bg-fleet-blue"}`}
                         style={{ width: `${Math.min(100, getUtilisationBudgetVehicule(selectedDossier))}%` }}
                       />
                     </div>
-                    <p className="text-[9px] text-slate-400 dark:text-slate-500 font-medium italic mt-1">
-                      Ici on suit le consommé du voyage et le budget global restant du véhicule, sans afficher de budget prévu.
+                    <p className="text-xs font-bold mt-2 text-slate-500 dark:text-slate-400">
+                      {getUtilisationBudgetVehicule(selectedDossier)}% de la dotation consommée
                     </p>
                   </div>
-                </div>
 
-                <div className="p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 space-y-3">
-                  <h4 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Véhicule Associé</h4>
-                  <div className="flex items-center gap-4">
-                    <div className="w-10 h-10 rounded-full bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 flex items-center justify-center text-fleet-blue font-bold text-xs">
-                      {selectedDossier.camion?.immatriculation.slice(-2)}
+                  {/* Détail */}
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                    <div className="flex justify-between items-center px-6 py-3">
+                      <span className="font-semibold text-slate-500 dark:text-slate-400">Dotation annuelle</span>
+                      <span className="font-bold text-slate-800 dark:text-slate-200">{formatMontant(getBudgetVehiculeTotal(selectedDossier))}</span>
                     </div>
-                    <div>
-                      <p className="text-sm font-bold text-slate-800 dark:text-slate-100">{selectedDossier.camion?.immatriculation}</p>
-                      <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500">{selectedDossier.camion?.marque} {selectedDossier.camion?.modele}</p>
+                    <div className="flex justify-between items-center px-6 py-3">
+                      <span className="font-semibold text-slate-500 dark:text-slate-400">Dépenses de ce dossier</span>
+                      <span className="font-bold text-rose-500">{formatMontant(selectedDossier.totalDepenses)}</span>
                     </div>
+                    {(selectedDossier.totalComplements || 0) > 0 && (
+                      <div className="flex justify-between items-center px-6 py-3">
+                        <span className="font-semibold text-slate-500 dark:text-slate-400">Compléments carburant</span>
+                        <span className="font-bold text-amber-600">{formatMontant(selectedDossier.totalComplements || 0)}</span>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -727,25 +751,67 @@ export default function CarburantPage() {
             </div>
 
             <div className="flex justify-between pt-4 border-t border-slate-100 dark:border-slate-700">
-              {isEditor && (
+              <div className="flex gap-3">
+                {isEditor && (
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => handleOpenAddMovementModal(String(selectedDossier.id))}
+                    className="h-10 px-6 rounded-xl font-bold text-[10px] uppercase tracking-wide"
+                  >
+                    <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                    </svg>
+                    Ajouter un mouvement
+                  </Button>
+                )}
                 <Button
                   type="button"
-                  variant="primary"
-                  onClick={() => handleOpenAddMovementModal(String(selectedDossier.id))}
+                  variant="secondary"
+                  onClick={() => handleVoirFiche(selectedDossier)}
                   className="h-10 px-6 rounded-xl font-bold text-[10px] uppercase tracking-wide"
                 >
-                  <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                    <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-                  </svg>
-                  Ajouter un mouvement
+                  Voir la fiche A4 (PDF)
                 </Button>
-              )}
+              </div>
               <Button type="button" variant="ghost" onClick={() => setSelectedDossier(null)} className="h-10 px-6 rounded-xl font-bold text-[10px] uppercase tracking-wide border-none">
                 Fermer la visionneuse
               </Button>
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal - Aperçu A4 de la fiche dossier carburant */}
+      <Modal
+        isOpen={ficheDossier !== null}
+        onClose={handleFermerFiche}
+        title={ficheDossier ? `Fiche carburant — Dossier #${ficheDossier.id}` : "Fiche carburant"}
+        size="2xl"
+        noScroll
+      >
+        <div className="flex flex-col h-[80vh] gap-4">
+          <div className="flex-1 min-h-0 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-950 overflow-hidden">
+            {ficheLoading ? (
+              <div className="w-full h-full flex items-center justify-center">
+                <svg className="w-8 h-8 animate-spin text-fleet-blue" fill="none" viewBox="0 0 24 24">
+                  <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
+                  <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
+                </svg>
+              </div>
+            ) : fichePdfUrl ? (
+              <iframe src={fichePdfUrl} title="Fiche dossier carburant (A4)" className="w-full h-full border-0" />
+            ) : null}
+          </div>
+          <div className="flex justify-end gap-3 shrink-0">
+            <Button type="button" variant="ghost" onClick={handleFermerFiche}>
+              Fermer
+            </Button>
+            <Button type="button" onClick={handleTelechargerFiche} disabled={!fichePdfUrl}>
+              Télécharger le PDF
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       {/* Modal - Ajouter un Mouvement */}

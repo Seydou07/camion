@@ -37,6 +37,9 @@ export async function GET(
             prenom: true,
           },
         },
+        apprentis: {
+          select: { id: true, nom: true, prenom: true },
+        },
         carburant: {
           include: {
             mouvements: {
@@ -109,12 +112,12 @@ export async function PUT(
 
       // Prix du litre selon le type de carburant du voyage (paramètres globaux)
       const estSuper = !!voyageExistant.typeCarburant && /super|91/i.test(voyageExistant.typeCarburant);
-      const [pDiesel, pSuper] = await prisma.parametreGlobal.findMany({
+      const prixParams = await prisma.parametreGlobal.findMany({
         where: { cle: { in: ["prix_litre_diesel", "prix_litre_super91"] } },
       });
-      const prixLitreParam = Number(
-        (estSuper ? pSuper : pDiesel)?.valeur
-      ) || null;
+      const prixMap = new Map(prixParams.map((p) => [p.cle, p.valeur]));
+      const prixLitreParam =
+        Number(prixMap.get(estSuper ? "prix_litre_super91" : "prix_litre_diesel")) || null;
 
       const litresConsommes =
         coutCarburant > 0 && prixLitreParam
@@ -320,6 +323,9 @@ export async function PUT(
           : undefined,
         dateDebut: body.dateDebut ? new Date(body.dateDebut) : undefined,
         chauffeurId: body.chauffeurId ? parseInt(body.chauffeurId) : undefined,
+        apprentis: Array.isArray(body.apprentiIds)
+          ? { set: body.apprentiIds.map((apId: string | number) => ({ id: parseInt(String(apId)) })) }
+          : undefined,
       },
     });
 

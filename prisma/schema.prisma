@@ -47,7 +47,6 @@ model Camion {
   prochaineVisite       DateTime? @map("prochaine_visite")
   createdAt             DateTime  @default(now()) @map("created_at")
   chauffeurId           Int?      @unique @map("chauffeur_id")
-  apprentiId            Int?      @map("apprenti_id")
   kilometrageActuel     Int       @default(0) @map("kilometrage_actuel")
   annee                 Int?
   capaciteReservoir     Int?      @map("capacite_reservoir")
@@ -71,7 +70,6 @@ model Camion {
   kilometrageProchaineVidange Int? @map("kilometrage_prochaine_vidange")
 
   chauffeur              Chauffeur?           @relation("chauffeurTitulaire", fields: [chauffeurId], references: [id], onDelete: SetNull)
-  apprenti               Chauffeur?           @relation("apprenti", fields: [apprentiId], references: [id], onDelete: SetNull)
   carburants             Carburant[]
   reparations            Reparation[]
   maintenancesPlanifiees MaintenancePlanifiee[]
@@ -89,13 +87,18 @@ model Chauffeur {
   numeroCnib   String?  @map("numero_cnib")
   dateExpirationCnib DateTime? @map("date_expiration_cnib")
   statut       String   @default("actif")
+  estApprenti  Boolean  @default(false) @map("est_apprenti")
+  titulaireId  Int?     @map("titulaire_id")
   createdAt    DateTime @default(now()) @map("created_at")
 
   camion         Camion?    @relation("chauffeurTitulaire")
-  camionsApprenti Camion[]   @relation("apprenti")
+  titulaire      Chauffeur?  @relation("mentorat", fields: [titulaireId], references: [id], onDelete: SetNull)
+  apprentis      Chauffeur[] @relation("mentorat")
   carburants     Carburant[]
   voyages        Voyage[]
+  voyagesApprenti Voyage[]  @relation("voyageApprentis")
 
+  @@index([titulaireId])
   @@map("chauffeurs")
 }
 
@@ -190,6 +193,7 @@ model Voyage {
   updatedAt                  DateTime   @updatedAt @map("updated_at")
 
   carburant                  Carburant?
+  apprentis                  Chauffeur[] @relation("voyageApprentis")
 
   @@index([camionId])
   @@index([chauffeurId])

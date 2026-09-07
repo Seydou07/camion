@@ -15,7 +15,14 @@ const ROUGE: [number, number, number] = [185, 28, 28];
 const VERT: [number, number, number] = [21, 128, 61];
 const BORD: [number, number, number] = [203, 213, 225];
 
-const fmt = (n: number) => Math.round(n).toLocaleString("fr-FR").replace(/[  ]/g, " ");
+// Format ASCII simple (point comme separateur de milliers) : jsPDF/helvetica ne
+// dispose pas du glyphe espace-fine-insecable utilise par toLocaleString("fr-FR").
+const fmt = (n: number) => {
+  const neg = n < 0;
+  const digits = Math.round(Math.abs(n)).toString();
+  const withSeparators = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return neg ? `-${withSeparators}` : withSeparators;
+};
 
 interface EvolutionMois {
   name: string;
@@ -76,35 +83,33 @@ function dessinerEntete(
   reference: string,
   periodeLongue: string
 ) {
-  doc.setFillColor(...ARDOISE);
-  doc.rect(0, 0, pageW, hauteur, "F");
-  doc.setFillColor(...BLEU);
-  doc.rect(0, hauteur, pageW, 0.9, "F");
-
   if (logoDataUrl) {
     try {
-      const largeurLogo = 22;
+      const largeurLogo = 20;
       const hLogo = Math.round((largeurLogo * 2) / 3);
-      doc.addImage(logoDataUrl, "PNG", 14, (hauteur - hLogo) / 2, largeurLogo, hLogo);
+      doc.addImage(logoDataUrl, "PNG", 14, hauteur / 2 - hLogo / 2 - 2, largeurLogo, hLogo);
     } catch {
       // logo non lisible : on ignore
     }
   }
 
-  const textX = logoDataUrl ? 40 : 14;
-  doc.setTextColor(255, 255, 255);
+  const textX = logoDataUrl ? 38 : 14;
+  doc.setTextColor(...ARDOISE);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(11.5);
-  doc.text(titre, textX, hauteur / 2 - 1.5);
+  doc.setFontSize(12.5);
+  doc.text(titre, textX, hauteur / 2 - 4);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(7.5);
-  doc.setTextColor(203, 213, 225);
-  doc.text(`${reference}  —  ${periodeLongue}`, textX, hauteur / 2 + 5.5);
+  doc.setTextColor(...GRIS_FAIBLE);
+  doc.text(`${reference}  —  ${periodeLongue}`, textX, hauteur / 2 + 2.5);
 
   doc.setFontSize(7);
-  doc.setTextColor(148, 163, 184);
-  doc.text("FleetGuardian — Direction Exploitation", pageW - 14, hauteur - 5, { align: "right" });
+  doc.text("FleetGuardian — Direction Exploitation", pageW - 14, hauteur / 2 - 4, { align: "right" });
+
+  doc.setDrawColor(...BORD);
+  doc.setLineWidth(0.4);
+  doc.line(14, hauteur, pageW - 14, hauteur);
 }
 
 /** Pied de page institutionnel avec pagination */
@@ -322,7 +327,7 @@ export async function GET(request: NextRequest) {
       theme: "grid",
       styles: { fontSize: 9, cellPadding: 3, textColor: SLATE_900, lineColor: BORD, lineWidth: 0.2 },
       head: [["Indicateur", "Valeur"]],
-      headStyles: { fillColor: ARDOISE, textColor: 255, fontStyle: "bold", fontSize: 8.5 },
+      headStyles: { fillColor: false, textColor: ARDOISE, fontStyle: "bold", fontSize: 8.5, lineWidth: 0.3, lineColor: BORD },
       columnStyles: { 0: { cellWidth: 110 }, 1: { halign: "right", fontStyle: "bold" } },
       body: lignesSynthese,
       margin: { left: MARGIN, right: MARGIN },
@@ -337,7 +342,7 @@ export async function GET(request: NextRequest) {
       startY: y,
       theme: "striped",
       styles: { fontSize: 8, cellPadding: 2, textColor: SLATE_900 },
-      headStyles: { fillColor: ARDOISE, textColor: 255, fontStyle: "bold", fontSize: 8 },
+      headStyles: { fillColor: false, textColor: ARDOISE, fontStyle: "bold", fontSize: 8, lineWidth: 0.3, lineColor: BORD },
       head: [["Mois", ...(showCarburant ? ["Carburant (F)"] : []), ...(showMaintenance ? ["Maintenance (F)"] : []), "Total (F)"]],
       body: (data.evolutionMensuelle || []).map((m) => {
         const total = (showCarburant ? m.Carburant : 0) + (showMaintenance ? m.Maintenance : 0);
@@ -373,7 +378,7 @@ export async function GET(request: NextRequest) {
       body: (data.comparatifCamions || []).map((c) => [
         c.immatriculation,
         c.chauffeurNom,
-        c.kilometrage.toLocaleString("fr-FR"),
+        fmt(c.kilometrage),
         String(c.nbVoyages || 0),
         c.litres > 0 ? fmt(c.litres) : "—",
         c.litresConsommes > 0 ? fmt(c.litresConsommes) : "—",
@@ -383,7 +388,7 @@ export async function GET(request: NextRequest) {
         fmt(c.coutTotal),
       ]),
       theme: "striped",
-      headStyles: { fillColor: ARDOISE, textColor: 255, fontStyle: "bold", fontSize: 8 },
+      headStyles: { fillColor: false, textColor: ARDOISE, fontStyle: "bold", fontSize: 8, lineWidth: 0.3, lineColor: BORD },
       styles: { fontSize: 8.5, cellPadding: 2.2, textColor: SLATE_900 },
       alternateRowStyles: { fillColor: [248, 250, 252] },
       columnStyles: {
@@ -417,7 +422,7 @@ export async function GET(request: NextRequest) {
           b.dotation > 0 ? `${Math.round((b.consomme / b.dotation) * 100)}%` : "—",
         ]),
         theme: "grid",
-        headStyles: { fillColor: ARDOISE, textColor: 255, fontStyle: "bold", fontSize: 8 },
+        headStyles: { fillColor: false, textColor: ARDOISE, fontStyle: "bold", fontSize: 8, lineWidth: 0.3, lineColor: BORD },
         styles: { fontSize: 8.5, cellPadding: 2.2, textColor: SLATE_900, lineColor: BORD, lineWidth: 0.2 },
         columnStyles: {
           1: { halign: "right" },
@@ -466,7 +471,7 @@ export async function GET(request: NextRequest) {
             f.montant > 0 ? fmt(f.montant) : "—",
           ]),
           theme: "grid",
-          headStyles: { fillColor: BLEU, textColor: 255, fontStyle: "bold", fontSize: 8 },
+          headStyles: { fillColor: false, textColor: BLEU, fontStyle: "bold", fontSize: 8, lineWidth: 0.3, lineColor: BORD },
           styles: { fontSize: 8, cellPadding: 1.8, textColor: SLATE_900, lineColor: BORD, lineWidth: 0.2 },
           columnStyles: { 1: { halign: "center" }, 2: { halign: "right" }, 3: { halign: "right" } },
           margin: { left: MARGIN, right: MARGIN },
@@ -491,7 +496,7 @@ export async function GET(request: NextRequest) {
             f.montant > 0 ? fmt(f.montant) : "—",
           ]),
           theme: "grid",
-          headStyles: { fillColor: ARDOISE, textColor: 255, fontStyle: "bold", fontSize: 8 },
+          headStyles: { fillColor: false, textColor: ARDOISE, fontStyle: "bold", fontSize: 8, lineWidth: 0.3, lineColor: BORD },
           styles: { fontSize: 8, cellPadding: 1.8, textColor: SLATE_900, lineColor: BORD, lineWidth: 0.2 },
           columnStyles: { 1: { halign: "center" }, 2: { halign: "right" } },
           margin: { left: MARGIN, right: MARGIN },

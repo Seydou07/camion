@@ -27,12 +27,13 @@ export async function GET(request: NextRequest) {
       where,
       include: {
         camion: {
-          select: {
-            id: true,
-            immatriculation: true,
-            marque: true,
-            modele: true,
-          },
+          select: { id: true, immatriculation: true, marque: true, modele: true },
+        },
+        titulaire: { select: { id: true, nom: true, prenom: true } },
+        apprentis: { select: { id: true, nom: true, prenom: true } },
+        voyagesApprenti: {
+          where: { statut: "EN_COURS" },
+          select: { id: true, numeroVoyage: true },
         },
       },
       orderBy: { nom: "asc" },
@@ -73,6 +74,9 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    const titulaireId =
+      body.titulaireId && body.titulaireId !== "aucun" ? parseInt(body.titulaireId) : null;
+
     const chauffeur = await prisma.chauffeur.create({
       data: {
         nom: body.nom,
@@ -80,18 +84,33 @@ export async function POST(request: NextRequest) {
         telephone: body.telephone || null,
         numeroPermis: body.numeroPermis || null,
         statut: body.statut || "actif",
+        numeroCnib: body.numeroCnib || null,
+        dateExpirationCnib: body.dateExpirationCnib ? new Date(body.dateExpirationCnib) : null,
+        estApprenti: Boolean(body.estApprenti),
+        titulaireId,
       },
     });
 
-    // Si un camionId est fourni, lier ce camion au nouveau chauffeur
+    // Si un camionId est fourni, lier ce camion au nouveau chauffeur (comme titulaire)
     if (body.camionId) {
       const cid = parseInt(body.camionId);
-      
-      // Retirer l'ancien chauffeur de ce camion s'il y en avait un
       await prisma.camion.update({
         where: { id: cid },
         data: { chauffeurId: chauffeur.id },
       });
+    }
+
+    // Rattacher directement des apprentis à ce nouveau titulaire, le cas échéant
+    if (Array.isArray(body.apprentiIds) && body.apprentiIds.length > 0) {
+      const ids = body.apprentiIds
+        .map((v: string | number) => parseInt(String(v)))
+        .filter((v: number) => !isNaN(v) && v !== chauffeur.id);
+      if (ids.length > 0) {
+        await prisma.chauffeur.updateMany({
+          where: { id: { in: ids } },
+          data: { titulaireId: chauffeur.id },
+        });
+      }
     }
 
     await logHistory("create", "chauffeur", chauffeur.id, `Création du chauffeur ${body.prenom || ''} ${body.nom}`);

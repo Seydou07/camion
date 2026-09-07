@@ -88,8 +88,7 @@ interface CamionDetail {
   photo?: string | null;
   dotationAnnuelle?: number | null;
   chauffeurId?: number | null;
-  chauffeur?: ChauffeurLite | null;
-  apprenti?: ChauffeurLite | null;
+  chauffeur?: (ChauffeurLite & { apprentis?: ChauffeurLite[] }) | null;
   stats?: {
     budgetCarburantConsomme?: number | null;
     budgetMaintenanceConsomme?: number | null;
@@ -127,23 +126,8 @@ export default function CamionDetailPage({
   const chargerDetails = () => mutateDetails();
 
   // Modals & Submitting
-  const [isFuelModalOpen, setIsFuelModalOpen] = useState(false);
   const [isReparationModalOpen, setIsReparationModalOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Fuel Form Fields
-  const [fuelDate, setFuelDate] = useState("");
-  const [fuelKm, setFuelKm] = useState("");
-  const [fuelLitres, setFuelLitres] = useState("");
-  const [fuelPrixLitre, setFuelPrixLitre] = useState("750");
-  const [fuelNumeroTicket, setFuelNumeroTicket] = useState("");
-  const [fuelStation, setFuelStation] = useState("");
-  const [fuelRecuUrl, setFuelRecuUrl] = useState("");
-  const [fuelReceiptFile, setFuelReceiptFile] = useState<File | null>(null);
-  const [fuelReceiptPreviewUrl, setFuelReceiptPreviewUrl] = useState("");
-  const [fuelReceiptFileName, setFuelReceiptFileName] = useState("");
-  const [fuelUploadingReceipt, setFuelUploadingReceipt] = useState(false);
-  const [fuelChauffeurId, setFuelChauffeurId] = useState("");
 
   // Reparation Form Fields
   const [repDate, setRepDate] = useState("");
@@ -201,48 +185,6 @@ export default function CamionDetailPage({
     }
   };
 
-  const uploadFuelReceipt = async (file: File) => {
-    try {
-      setFuelUploadingReceipt(true);
-      const formData = new FormData();
-      formData.append("file", file);
-
-      const response = await fetch("/api/uploads/receipts", { method: "POST", body: formData });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error || "Échec du téléversement");
-
-      setFuelRecuUrl(data.url);
-      setFuelReceiptFileName(data.fileName);
-      return data;
-    } catch (error) {
-      console.error(error);
-      setToastMessage((error as Error).message || "Erreur de téléversement");
-      setToastType("error");
-      setShowToast(true);
-      setFuelRecuUrl("");
-      return null;
-    } finally {
-      setFuelUploadingReceipt(false);
-    }
-  };
-
-  const handleOpenFuelModal = () => {
-    if (!data) return;
-    setFuelDate(new Date().toISOString().split("T")[0]);
-    setFuelKm("");
-    setFuelLitres("");
-    setFuelPrixLitre("750"); 
-    setFuelNumeroTicket("");
-    setFuelStation("");
-    setFuelRecuUrl("");
-    setFuelReceiptFile(null);
-    setFuelReceiptPreviewUrl("");
-    setFuelReceiptFileName("");
-    setFuelUploadingReceipt(false);
-    setFuelChauffeurId(data?.chauffeurId ? String(data.chauffeurId) : "");
-    setIsFuelModalOpen(true);
-  };
-
   const handleOpenReparationModal = () => {
     setRepDate(new Date().toISOString().split("T")[0]);
     setRepType("mecanique");
@@ -280,61 +222,6 @@ export default function CamionDetailPage({
     }
 
     setRepPieces(list);
-  };
-
-  const handleAddFuel = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!data) return;
-
-    const nouveauKm = parseInt(fuelKm);
-    if (nouveauKm <= data.kilometrageActuel) {
-      setToastMessage(`Le kilométrage doit être supérieur au kilométrage actuel (${data.kilometrageActuel} km)`);
-      setToastType("error");
-      setShowToast(true);
-      return;
-    }
-
-    if (fuelUploadingReceipt) {
-      setToastMessage("Attendez que le reçu soit téléversé avant d'enregistrer.");
-      setToastType("error");
-      setShowToast(true);
-      return;
-    }
-
-    setIsSubmitting(true);
-    fetch("/api/carburant", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        camionId: data.id,
-        date: fuelDate,
-        kilometrage: nouveauKm,
-        litres: parseFloat(fuelLitres),
-        prixLitre: parseFloat(fuelPrixLitre),
-        numeroTicket: fuelNumeroTicket,
-        stationService: fuelStation,
-        recuUrl: fuelRecuUrl || null,
-        recuName: fuelReceiptFileName || null,
-        recuMimeType: fuelReceiptFile?.type || null,
-        recuSize: fuelReceiptFile ? fuelReceiptFile.size : null,
-        chauffeurId: fuelChauffeurId ? parseInt(fuelChauffeurId) : null,
-      }),
-    })
-      .then((res) => res.json())
-      .then((resData) => {
-        setIsSubmitting(false);
-        if (resData.error) {
-          setToastMessage(resData.error);
-          setToastType("error");
-          setShowToast(true);
-        } else {
-          setToastMessage("Plein ajouté avec succès");
-          setToastType("success");
-          setShowToast(true);
-          setIsFuelModalOpen(false);
-          chargerDetails();
-        }
-      });
   };
 
   const handleAddReparation = (e: React.FormEvent) => {
@@ -540,9 +427,13 @@ export default function CamionDetailPage({
                 </svg>
               </div>
               <div className="min-w-0">
-                <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider">Apprenti</p>
+                <p className="text-[10px] uppercase font-bold text-slate-400 dark:text-slate-500 tracking-wider">
+                  Apprenti{(data.chauffeur?.apprentis?.length || 0) > 1 ? "s" : ""} du titulaire
+                </p>
                 <p className="text-sm font-bold text-slate-700 dark:text-slate-200 truncate">
-                  {data.apprenti ? `${data.apprenti.prenom || ""} ${data.apprenti.nom}`.trim() : "Non assigné"}
+                  {data.chauffeur?.apprentis && data.chauffeur.apprentis.length > 0
+                    ? data.chauffeur.apprentis.map((a) => `${a.prenom || ""} ${a.nom}`.trim()).join(", ")
+                    : "Aucun"}
                 </p>
               </div>
             </div>
@@ -550,12 +441,6 @@ export default function CamionDetailPage({
 
           {/* Actions */}
           <div className="flex lg:flex-col gap-2 flex-shrink-0">
-            <Button variant="primary" size="sm" onClick={handleOpenFuelModal}>
-              <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-              </svg>
-              Ticket carburant
-            </Button>
             <Button variant="secondary" size="sm" onClick={handleOpenReparationModal}>
               <svg className="w-4 h-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
                 <path strokeLinecap="round" strokeLinejoin="round" d="M11.42 15.17L17.25 21A2.652 2.652 0 0021 17.25l-5.877-5.877M11.42 15.17l2.492-3.053c.217-.266.198-.654-.044-.897L11.5 8.85m-2.227 3.518l-3.053 2.492c-.266.217-.654.198-.897-.044L3.83 12.5" />
@@ -937,85 +822,6 @@ export default function CamionDetailPage({
             </div>
          </div>
       </div>
-
-      {/* Modal Plein Carburant */}
-      <Modal isOpen={isFuelModalOpen} onClose={() => setIsFuelModalOpen(false)} title="Ajouter un ticket carburant">
-        <form onSubmit={handleAddFuel} className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <Input label="Date *" type="date" value={fuelDate} onChange={(e) => setFuelDate(e.target.value)} required />
-            <Select
-              label="Chauffeur"
-              value={fuelChauffeurId}
-              onChange={(value) => setFuelChauffeurId(value)}
-              placeholder="Chauffeur qui a fait le plein"
-              options={chauffeurs.map(ch => ({
-                value: String(ch.id),
-                label: `${ch.prenom || ""} ${ch.nom}`,
-              }))}
-            />
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <Input label="Kilométrage actuel *" type="number" placeholder={`Index > ${data.kilometrageActuel} km`} value={fuelKm} onChange={(e) => setFuelKm(e.target.value)} required />
-            <Input label="Station-Service" placeholder="Ex: Total Yoff" value={fuelStation} onChange={(e) => setFuelStation(e.target.value)} />
-          </div>
-          <div className="grid grid-cols-3 gap-4">
-            <div className="col-span-1">
-              <Input label="Volume (L) *" type="number" step="0.01" placeholder="Litres" value={fuelLitres} onChange={(e) => setFuelLitres(e.target.value)} required />
-            </div>
-            <div className="col-span-1">
-              <Input label="Prix/Litre (F) *" type="number" step="0.1" value={fuelPrixLitre} onChange={(e) => setFuelPrixLitre(e.target.value)} required />
-            </div>
-            <div className="col-span-1">
-              <Input label="N° Ticket" placeholder="Optionnel" value={fuelNumeroTicket} onChange={(e) => setFuelNumeroTicket(e.target.value)} />
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Photo du reçu</label>
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-900">
-              <input
-                type="file"
-                accept="image/*,.pdf"
-                onChange={async (e) => {
-                  const file = e.target.files?.[0] ?? null;
-                  setFuelReceiptFile(file);
-                  if (file) {
-                    setFuelReceiptPreviewUrl(URL.createObjectURL(file));
-                    setFuelRecuUrl("");
-                    await uploadFuelReceipt(file);
-                  } else {
-                    setFuelReceiptPreviewUrl("");
-                    setFuelReceiptFileName("");
-                    setFuelRecuUrl("");
-                  }
-                }}
-                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-700 dark:text-slate-200 outline-none transition-all duration-200 focus:border-fleet-blue focus:ring-2 focus:ring-fleet-blue/20"
-              />
-              <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">Formats acceptés : JPG, PNG, PDF</p>
-              {fuelReceiptPreviewUrl && (
-                <div className="mt-3 flex items-center gap-3 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-3 text-sm text-slate-700 dark:text-slate-200 shadow-sm">
-                  <div className="flex h-16 w-16 items-center justify-center overflow-hidden rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
-                    {fuelReceiptFile?.type.startsWith("image/") ? (
-                      /* eslint-disable-next-line @next/next/no-img-element */
-                      <img src={fuelReceiptPreviewUrl} alt="Aperçu reçu" className="h-full w-full object-cover" />
-                    ) : (
-                      <span className="text-xs uppercase tracking-[0.2em] font-bold">PDF</span>
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-semibold text-slate-900 dark:text-slate-100">{fuelReceiptFileName || fuelReceiptFile?.name}</p>
-                    <p className="text-[11px] text-slate-400 dark:text-slate-500">{fuelUploadingReceipt ? "Téléversement en cours…" : "Fichier prêt"}</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-700">
-            <Button type="button" variant="ghost" onClick={() => setIsFuelModalOpen(false)}>Annuler</Button>
-            <Button type="submit" loading={isSubmitting} disabled={fuelUploadingReceipt}>Enregistrer</Button>
-          </div>
-        </form>
-      </Modal>
 
       {/* Modal Réparations */}
       <Modal isOpen={isReparationModalOpen} onClose={() => setIsReparationModalOpen(false)} title="Enregistrer une intervention de réparation">

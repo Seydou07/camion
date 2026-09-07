@@ -14,9 +14,11 @@ import {
   ConfirmModal,
   TableCard,
   Pagination,
+  MultiSelect,
 } from "@/components/ui";
 import { fetcher } from "@/lib/fetcher";
 import { formatDate, formatMontant, formatMontantAbrege, cn } from "@/lib/utils";
+import MaintenanceFormModal from "@/components/maintenance/MaintenanceFormModal";
 
 export default function VoyagesPage() {
   const [search, setSearch] = useState("");
@@ -63,6 +65,20 @@ export default function VoyagesPage() {
   const [observations, setObservations] = useState("");
   const [montantPrevisionCarburant, setMontantPrevisionCarburant] = useState("");
   const [typeCarburant, setTypeCarburant] = useState("");
+  const [apprentiIds, setApprentiIds] = useState<number[]>([]);
+  const [apprentiWarning, setApprentiWarning] = useState<{ ch: any; voyage: any } | null>(null);
+
+  const handleToggleApprenti = (ch: any) => {
+    if (apprentiIds.includes(ch.id)) {
+      setApprentiIds((prev) => prev.filter((x) => x !== ch.id));
+      return;
+    }
+    if (Array.isArray(ch.voyagesApprenti) && ch.voyagesApprenti.length > 0) {
+      setApprentiWarning({ ch, voyage: ch.voyagesApprenti[0] });
+      return;
+    }
+    setApprentiIds((prev) => [...prev, ch.id]);
+  };
 
   // End Voyage fields
   const [dateFin, setDateFin] = useState("");
@@ -182,6 +198,20 @@ export default function VoyagesPage() {
   const chauffeurs = Array.isArray(chauffeursData) ? chauffeursData : [];
   const fetchChauffeurs = () => mutateChauffeurs();
 
+  const { data: alertesData, mutate: mutateAlertes } = useSWR<{ alerts: any[] }>("/api/alertes", fetcher);
+  const alertesMaintenance = alertesData?.alerts || [];
+
+  const { data: cartesCarburantData } = useSWR<any[]>("/api/cartes-carburant", fetcher);
+  const cartesCarburant = Array.isArray(cartesCarburantData) ? cartesCarburantData : [];
+
+  const [isMaintenanceModalOpen, setIsMaintenanceModalOpen] = useState(false);
+  const [maintenancePrefill, setMaintenancePrefill] = useState<{ camionId?: number; type?: string; kilometrage?: number } | null>(null);
+
+  const handleOuvrirMaintenance = (camionId: number, type: string, kilometrage: number) => {
+    setMaintenancePrefill({ camionId, type, kilometrage });
+    setIsMaintenanceModalOpen(true);
+  };
+
   // Stats
   const stats = useMemo(() => {
     const actifs = voyages.filter(v => v.statut === "EN_COURS").length;
@@ -229,6 +259,7 @@ export default function VoyagesPage() {
     setObservations("");
     setMontantPrevisionCarburant("");
     setTypeCarburant("");
+    setApprentiIds([]);
     setIsAddModalOpen(true);
   };
 
@@ -402,6 +433,7 @@ export default function VoyagesPage() {
       observations,
       montantPrevisionCarburant: montantPrevisionCarburant ? parseFloat(montantPrevisionCarburant) : 0,
       typeCarburant: typeCarburant || null,
+      apprentiIds,
     };
 
     fetch("/api/voyages", {
@@ -859,6 +891,42 @@ export default function VoyagesPage() {
               ]}
             />
           </div>
+          <div className="p-4 rounded-xl border border-slate-100 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 space-y-3">
+            <h4 className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400 flex items-center gap-2">
+              <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M18 18.72a9.094 9.094 0 003.741-.479 3 3 0 00-4.682-2.72m.94 3.198l.001.031c0 .225-.012.447-.037.666A11.944 11.944 0 0112 21c-2.17 0-4.207-.576-5.963-1.584A6.062 6.062 0 016 18.719m12 0a5.971 5.971 0 00-.941-3.197m0 0A5.995 5.995 0 0012 12.75a5.995 5.995 0 00-5.058 2.772m0 0a3 3 0 00-4.681 2.72 8.986 8.986 0 003.74.477m.94-3.197a5.971 5.971 0 00-.94 3.197M15 6.75a3 3 0 11-6 0 3 3 0 016 0zm6 3a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0zm-13.5 0a2.25 2.25 0 11-4.5 0 2.25 2.25 0 014.5 0z" />
+              </svg>
+              Apprentis sur ce voyage (optionnel)
+            </h4>
+            {(() => {
+              const tousLesApprentis = chauffeurs.filter((ch: any) => ch.estApprenti);
+              const idsSelectionnes = apprentiIds.map(String);
+              return (
+                <MultiSelect
+                  placeholder="Aucun apprenti sélectionné"
+                  emptyMessage="Aucun apprenti enregistré pour l'instant — Chauffeurs → Nouvel Apprenti."
+                  options={tousLesApprentis.map((ch: any) => {
+                    const dejaEnVoyage = Array.isArray(ch.voyagesApprenti) && ch.voyagesApprenti.length > 0;
+                    return {
+                      value: String(ch.id),
+                      label:
+                        `${ch.prenom || ""} ${ch.nom}`.trim() +
+                        (dejaEnVoyage ? ` (déjà sur ${ch.voyagesApprenti[0].numeroVoyage})` : ""),
+                    };
+                  })}
+                  selected={idsSelectionnes}
+                  onChange={(values) => {
+                    const ajoutes = values.filter((v) => !idsSelectionnes.includes(v));
+                    const retires = idsSelectionnes.filter((v) => !values.includes(v));
+                    [...ajoutes, ...retires].forEach((v) => {
+                      const ch = tousLesApprentis.find((c: any) => String(c.id) === v);
+                      if (ch) handleToggleApprenti(ch);
+                    });
+                  }}
+                />
+              );
+            })()}
+          </div>
           <Input
             label="Observations"
             placeholder="Notes sur la marchandise, instructions particulières..."
@@ -1140,6 +1208,52 @@ export default function VoyagesPage() {
               </div>
             </div>
 
+            {/* Alertes maintenance du véhicule */}
+            {(() => {
+              const alertesVehicule = alertesMaintenance.filter((a) => a.camionId === selectedVoyage.camionId);
+              if (alertesVehicule.length === 0) return null;
+              return (
+                <div className="space-y-1.5 shrink-0">
+                  {alertesVehicule.map((alert: any, i: number) => {
+                    const isCritique = alert.severity === "critique";
+                    return (
+                      <div
+                        key={i}
+                        className={cn(
+                          "flex items-center gap-3 px-4 py-2.5 rounded-xl border",
+                          isCritique
+                            ? "border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30"
+                            : "border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30"
+                        )}
+                      >
+                        <span className={cn("w-2 h-2 rounded-full shrink-0", isCritique ? "bg-rose-500" : "bg-amber-500")} />
+                        <span className="text-xs font-bold uppercase tracking-wide text-slate-400 dark:text-slate-500 w-24 shrink-0">
+                          {alert.type === "vidange" ? "Vidange" : alert.type === "assurance" ? "Assurance" : "Visite technique"}
+                        </span>
+                        <span className="text-sm font-bold text-slate-700 dark:text-slate-200 flex-1">{alert.message}</span>
+                        {alert.type === "vidange" && isEditor && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            className="!h-8 !px-4 text-[10px]"
+                            onClick={() =>
+                              handleOuvrirMaintenance(
+                                selectedVoyage.camionId,
+                                "vidange",
+                                selectedVoyage.camion?.kilometrageActuel || selectedVoyage.kilometrageArrivee || selectedVoyage.kilometrageDepart
+                              )
+                            }
+                          >
+                            Faire la vidange
+                          </Button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1 min-h-0 overflow-hidden">
               {/* Left Side: Infos & Finances (8 cols) */}
               <div className="lg:col-span-8 flex flex-col gap-6 overflow-y-auto pr-1">
@@ -1167,6 +1281,19 @@ export default function VoyagesPage() {
                         <p className="text-[10px] font-bold text-slate-500 dark:text-slate-300">{selectedVoyage.chauffeur?.telephone || "—"}</p>
                       </div>
                     </div>
+                    {Array.isArray(selectedVoyage.apprentis) && selectedVoyage.apprentis.length > 0 && (
+                      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 shadow-sm flex items-center gap-4">
+                        <div className="w-10 h-10 rounded-full bg-amber-50 dark:bg-amber-950/30 text-amber-500 flex items-center justify-center shrink-0">
+                          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" /></svg>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wide">Apprenti(s)</p>
+                          <p className="text-sm font-bold text-slate-800 dark:text-slate-200 truncate">
+                            {selectedVoyage.apprentis.map((a: any) => `${a.prenom || ""} ${a.nom}`.trim()).join(", ")}
+                          </p>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Trajet */}
@@ -1401,6 +1528,23 @@ export default function VoyagesPage() {
         confirmLabel="Supprimer"
       />
 
+      <ConfirmModal
+        isOpen={apprentiWarning !== null}
+        onClose={() => setApprentiWarning(null)}
+        onConfirm={() => {
+          if (apprentiWarning) setApprentiIds((prev) => [...prev, apprentiWarning.ch.id]);
+          setApprentiWarning(null);
+        }}
+        loading={false}
+        title="Apprenti déjà en voyage"
+        message={
+          apprentiWarning
+            ? `${apprentiWarning.ch.prenom || ""} ${apprentiWarning.ch.nom} est déjà affecté au voyage ${apprentiWarning.voyage.numeroVoyage}, actuellement en cours. Voulez-vous quand même l'ajouter à ce voyage ?`
+            : ""
+        }
+        confirmLabel="Ajouter quand même"
+      />
+
       {/* Modal - Ajouter du carburant */}
       <Modal
         isOpen={isAddFuelModalOpen}
@@ -1504,6 +1648,26 @@ export default function VoyagesPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Modal - Maintenance (déclenchée depuis une alerte de voyage) */}
+      {isMaintenanceModalOpen && (
+        <MaintenanceFormModal
+          isOpen={isMaintenanceModalOpen}
+          onClose={() => setIsMaintenanceModalOpen(false)}
+          onSuccess={() => {
+            setIsMaintenanceModalOpen(false);
+            setToastMessage("Maintenance enregistrée — le kilométrage recommence à compter pour le prochain cycle");
+            setToastType("success");
+            setShowToast(true);
+            mutateAlertes();
+            fetchCamions();
+            fetchVoyages();
+          }}
+          prefill={maintenancePrefill || undefined}
+          camions={camions}
+          cartesCarburant={cartesCarburant}
+        />
+      )}
 
       {/* Toasts */}
       <Toast

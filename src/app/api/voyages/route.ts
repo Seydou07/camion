@@ -30,6 +30,7 @@ export async function GET(request: NextRequest) {
       include: {
         camion: { select: { id: true, immatriculation: true, marque: true, budgetConsomme: true, budgetRestant: true, dotationAnnuelle: true } },
         chauffeur: { select: { id: true, nom: true, prenom: true } },
+        apprentis: { select: { id: true, nom: true, prenom: true } },
         carburant: {
           include: {
             mouvements: {
@@ -88,6 +89,9 @@ export async function POST(request: NextRequest) {
 
     const chauffeurId = body.chauffeurId ? parseInt(body.chauffeurId) : camion.chauffeurId;
     const typeCarburant = body.typeCarburant || null;
+    const apprentiIds: number[] = Array.isArray(body.apprentiIds)
+      ? body.apprentiIds.map((id: string | number) => parseInt(String(id))).filter((id: number) => !isNaN(id))
+      : [];
 
     // Création du voyage et du dossier carburant sans aucun mouvement :
     // la consommation réelle est saisie à la clôture.
@@ -104,6 +108,7 @@ export async function POST(request: NextRequest) {
           typeCarburant,
           observations: body.observations || null,
           statut: "EN_COURS",
+          apprentis: apprentiIds.length > 0 ? { connect: apprentiIds.map((id) => ({ id })) } : undefined,
         },
       });
 

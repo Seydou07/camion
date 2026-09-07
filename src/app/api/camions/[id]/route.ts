@@ -24,8 +24,11 @@ export async function GET(
     const camion = await prisma.camion.findUnique({
       where: { id: camionId },
       include: {
-        chauffeur: true,
-        apprenti: true,
+        chauffeur: {
+          include: {
+            apprentis: { select: { id: true, nom: true, prenom: true } },
+          },
+        },
         reparations: {
           orderBy: { date: "desc" },
           take: 3,
@@ -181,26 +184,11 @@ export async function PUT(
     const body = await request.json();
 
     const cid = body.chauffeurId ? parseInt(body.chauffeurId) : null;
-    const aid = body.apprentiId ? parseInt(body.apprentiId) : null;
 
     // Si on change le chauffeur, on libère le chauffeur de son ancien camion éventuel
     if (cid) {
       await prisma.camion.updateMany({
         where: { chauffeurId: cid, id: { not: camionId } },
-        data: { chauffeurId: null },
-      });
-      await prisma.camion.updateMany({
-        where: { apprentiId: cid, id: { not: camionId } },
-        data: { apprentiId: null },
-      });
-    }
-    if (aid) {
-      await prisma.camion.updateMany({
-        where: { apprentiId: aid, id: { not: camionId } },
-        data: { apprentiId: null },
-      });
-      await prisma.camion.updateMany({
-        where: { chauffeurId: aid, id: { not: camionId } },
         data: { chauffeurId: null },
       });
     }
@@ -223,13 +211,15 @@ export async function PUT(
         capaciteReservoir: body.capaciteReservoir ? parseInt(body.capaciteReservoir) : null,
         transmission: body.transmission || "Manuelle",
         dotationAnnuelle: body.dotationAnnuelle ? parseFloat(body.dotationAnnuelle) : null,
-        frequenceVidange: body.frequenceVidange ? parseInt(body.frequenceVidange) : null,
+        // Pas de champ dédié dans le formulaire : on ne touche à cette valeur que si elle est
+        // explicitement envoyée, pour ne pas écraser silencieusement l'intervalle du véhicule
+        // à chaque modification (le seuil global des Paramètres sert de valeur par défaut).
+        frequenceVidange: body.frequenceVidange ? parseInt(body.frequenceVidange) : undefined,
         echeanceAssurance: body.echeanceAssurance ? new Date(body.echeanceAssurance) : null,
         numeroPoliceAssurance: body.numeroPoliceAssurance || null,
         compagnieAssurance: body.compagnieAssurance || null,
         notes: body.notes || null,
         chauffeurId: cid,
-        apprentiId: aid,
       },
     });
 

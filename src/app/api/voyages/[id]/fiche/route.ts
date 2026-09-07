@@ -7,6 +7,15 @@ import path from "path";
 
 type DocWithTable = jsPDF & { lastAutoTable: { finalY: number } };
 
+// Format ASCII simple (point comme séparateur de milliers) : jsPDF/helvetica ne
+// dispose pas du glyphe espace-fine-insécable utilisé par toLocaleString("fr-FR").
+const fmt = (n: number) => {
+  const neg = n < 0;
+  const digits = Math.round(Math.abs(n)).toString();
+  const withSeparators = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ".");
+  return neg ? `-${withSeparators}` : withSeparators;
+};
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
@@ -23,6 +32,7 @@ export async function GET(
       include: {
         camion: true,
         chauffeur: true,
+        apprentis: { select: { id: true, nom: true, prenom: true } },
         carburant: {
           include: {
             mouvements: {
@@ -71,7 +81,7 @@ export async function GET(
       d ? new Date(d).toLocaleDateString("fr-FR") : "—";
     const fmtDateHeure = (d?: Date | string | null) =>
       d ? new Date(d).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
-    const fmtMontant = (m?: number | null) => `${Math.round(m || 0).toLocaleString("fr-FR")} F`;
+    const fmtMontant = (m?: number | null) => `${fmt(m || 0)} F`;
 
     const distance =
       voyage.kilometrageArrivee != null
@@ -154,17 +164,23 @@ export async function GET(
       startY: y + 3,
       theme: "grid",
       styles: { fontSize: 9, cellPadding: 3, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [14, 165, 233], textColor: 255, fontStyle: "bold" },
+      headStyles: { fillColor: false, textColor: [14, 116, 189], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
       head: [["Élément", "Détail"]],
+      columnStyles: { 0: { cellWidth: 55 } },
       body: [
         ["Véhicule", `${voyage.camion?.immatriculation || "—"} (${voyage.camion?.marque || ""} ${voyage.camion?.modele || ""})`],
         ["Chauffeur", voyage.chauffeur ? `${voyage.chauffeur.nom} ${voyage.chauffeur.prenom || ""}`.trim() : "Non assigné"],
-        ["Apprenti", voyage.camion?.apprentiId ? "Assigné (voir fiche véhicule)" : "Aucun"],
+        [
+          "Apprenti(s) du voyage",
+          voyage.apprentis.length > 0
+            ? voyage.apprentis.map((a) => `${a.prenom || ""} ${a.nom}`.trim()).join(", ")
+            : "Aucun",
+        ],
         ["Date de départ", fmtDateHeure(voyage.dateDebut)],
         ["Date d'arrivée", voyage.dateFin ? fmtDateHeure(voyage.dateFin) : "—"],
-        ["Kilométrage départ", `${voyage.kilometrageDepart.toLocaleString("fr-FR")} km`],
-        ["Kilométrage arrivée", voyage.kilometrageArrivee ? `${voyage.kilometrageArrivee.toLocaleString("fr-FR")} km` : "—"],
-        ["Distance parcourue", distance != null ? `${distance.toLocaleString("fr-FR")} km` : "—"],
+        ["Kilométrage départ", `${fmt(voyage.kilometrageDepart)} km`],
+        ["Kilométrage arrivée", voyage.kilometrageArrivee ? `${fmt(voyage.kilometrageArrivee)} km` : "—"],
+        ["Distance parcourue", distance != null ? `${fmt(distance)} km` : "—"],
         ["Type de carburant", voyage.typeCarburant || "Non défini"],
       ],
     });
@@ -182,25 +198,64 @@ export async function GET(
       startY: y + 3,
       theme: "grid",
       styles: { fontSize: 9, cellPadding: 3, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [22, 163, 74], textColor: 255, fontStyle: "bold" },
+      headStyles: { fillColor: false, textColor: [21, 128, 61], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
       head: [["Poste", "Montant"]],
+      columnStyles: { 0: { cellWidth: 55 } },
       body: [
         ["Budget prévisionnel", fmtMontant(prevision)],
         ["Coût carburant réel", fmtMontant(coutCarburant)],
-        ["Litres consommés", litresConsommes != null ? `${litresConsommes.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} L` : "—"],
+        ["Litres consommés", litresConsommes != null ? `${fmt(litresConsommes)} L` : "—"],
         ["Consommation moyenne", consoMoyenne != null ? `${consoMoyenne} L/100 km` : "—"],
-        ["Écart budget / réel", ecart != null ? `${ecart >= 0 ? "+" : "−"}${fmtMontant(Math.abs(ecart))}` : "—"],
+        ["Écart budget / réel", ecart != null ? `${ecart >= 0 ? "+" : "-"}${fmtMontant(Math.abs(ecart))}` : "—"],
       ],
     });
 
     y = doc.lastAutoTable.finalY + 10;
 
     // ═══════════════════════════════════════
-    // SECTION 3 : FRAIS DU VOYAGE
+    // SECTION 3 : MOUVEMENTS CARBURANT DU VOYAGE
+    // ═══════════════════════════════════════
+    const mouvementsVoyage = voyage.carburant?.mouvements || [];
+    if (mouvementsVoyage.length > 0) {
+      if (y > 230) { doc.addPage(); y = 20; }
+
+      doc.setFontSize(12);
+      doc.setFont("helvetica", "bold");
+      doc.setTextColor(15, 23, 42);
+      doc.text("3. Mouvements carburant du voyage", 14, y);
+
+      const TYPES_LABELS: Record<string, string> = {
+        PREVISION: "Prévision initiale",
+        COMPLEMENT: "Complément en soute",
+        DEPENSE: "Dépense",
+        AJUSTEMENT: "Ajustement",
+      };
+
+      autoTable(doc, {
+        startY: y + 3,
+        theme: "striped",
+        styles: { fontSize: 8.5, cellPadding: 2, textColor: [30, 41, 59] },
+        headStyles: { fillColor: false, textColor: [15, 23, 42], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
+        head: [["Date", "Type", "Station", "Litres", "Montant", "Commentaire"]],
+        columnStyles: { 3: { halign: "right" }, 4: { halign: "right" } },
+        body: mouvementsVoyage.map((m) => [
+          fmtDateHeure(m.dateOperation),
+          TYPES_LABELS[m.typeOperation] || m.typeOperation,
+          m.stationService || "—",
+          m.litres ? `${fmt(m.litres)} L` : "—",
+          fmtMontant(m.montant),
+          m.commentaire || "—",
+        ]),
+      });
+      y = doc.lastAutoTable.finalY + 10;
+    }
+
+    // ═══════════════════════════════════════
+    // SECTION 4 : FRAIS DU VOYAGE
     // ═══════════════════════════════════════
     doc.setFontSize(12);
     doc.setFont("helvetica", "bold");
-    doc.text("3. Frais du voyage", 14, y);
+    doc.text("4. Frais du voyage", 14, y);
 
     const fraisRows = [
       ["Carburant", fmtMontant(coutCarburant)],
@@ -216,15 +271,16 @@ export async function GET(
     fraisRows.push(["TOTAL RÉEL", fmtMontant(totalFrais)]);
     if (prevision > 0) {
       fraisRows.push(["Budget prévu", fmtMontant(prevision)]);
-      fraisRows.push(["Écart", `${ecart != null ? (ecart >= 0 ? "+" : "−") + fmtMontant(Math.abs(ecart)) : "—"}`]);
+      fraisRows.push(["Écart", `${ecart != null ? (ecart >= 0 ? "+" : "-") + fmtMontant(Math.abs(ecart)) : "—"}`]);
     }
 
     autoTable(doc, {
       startY: y + 3,
       theme: "grid",
       styles: { fontSize: 9, cellPadding: 3, textColor: [30, 41, 59] },
-      headStyles: { fillColor: [99, 102, 241], textColor: 255, fontStyle: "bold" },
+      headStyles: { fillColor: false, textColor: [15, 23, 42], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
       head: [["Poste", "Montant (F CFA)"]],
+      columnStyles: { 0: { cellWidth: 100 } },
       body: fraisRows,
       didParseCell: (data) => {
         if (data.row.index === fraisRows.length - 3 || data.row.index === fraisRows.length - 1) {
@@ -243,7 +299,7 @@ export async function GET(
 
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
-      doc.text("4. Pannes & réparations en route", 14, y);
+      doc.text("5. Pannes & réparations en route", 14, y);
 
       for (const rep of reparationsVoyage) {
         y += 6;
@@ -259,20 +315,35 @@ export async function GET(
         y += descLines.length * 4 + 2;
 
         if (rep.piecesChangees.length > 0) {
+          const totalPieces = rep.piecesChangees.reduce((s, p) => s + p.quantite * p.prixUnitaire, 0);
+          const piecesRows = rep.piecesChangees.map((p) => [
+            p.nom,
+            String(p.quantite),
+            fmtMontant(p.prixUnitaire),
+            fmtMontant(p.quantite * p.prixUnitaire),
+          ]);
+          piecesRows.push(["Main d'œuvre", "—", "—", fmtMontant(rep.mainOeuvreCout)]);
+          piecesRows.push(["TOTAL INTERVENTION", "", "", fmtMontant(totalPieces + rep.mainOeuvreCout)]);
+
           autoTable(doc, {
             startY: y,
             theme: "striped",
             styles: { fontSize: 8, cellPadding: 2 },
-            headStyles: { fillColor: [190, 18, 60], textColor: 255 },
+            headStyles: { fillColor: false, textColor: [190, 18, 60], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
             head: [["Pièce", "Qté", "Prix unitaire", "Total"]],
-            body: rep.piecesChangees.map((p) => [
-              p.nom,
-              String(p.quantite),
-              fmtMontant(p.prixUnitaire),
-              fmtMontant(p.quantite * p.prixUnitaire),
-            ]),
+            columnStyles: { 1: { halign: "center" }, 2: { halign: "right" }, 3: { halign: "right" } },
+            body: piecesRows,
+            didParseCell: (d) => {
+              if (d.row.index >= piecesRows.length - 2) d.cell.styles.fontStyle = "bold";
+            },
           });
           y = doc.lastAutoTable.finalY + 4;
+        } else if (rep.mainOeuvreCout > 0) {
+          doc.setFontSize(8.5);
+          doc.setFont("helvetica", "bold");
+          doc.setTextColor(30, 41, 59);
+          doc.text(`Main d'œuvre : ${fmtMontant(rep.mainOeuvreCout)}`, 14, y);
+          y += 6;
         }
       }
     }
@@ -286,13 +357,13 @@ export async function GET(
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(15, 23, 42);
-      doc.text("5. Documents joints", 14, y);
+      doc.text("6. Documents joints", 14, y);
 
       autoTable(doc, {
         startY: y + 3,
         theme: "striped",
         styles: { fontSize: 8, cellPadding: 2 },
-        headStyles: { fillColor: [15, 23, 42], textColor: 255 },
+        headStyles: { fillColor: false, textColor: [15, 23, 42], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
         head: [["Nom", "Type", "Date"]],
         body: documents.map((d) => [d.nom, d.type, fmtDate(d.createdAt)]),
       });
@@ -309,7 +380,7 @@ export async function GET(
       doc.setFontSize(12);
       doc.setFont("helvetica", "bold");
       doc.setTextColor(15, 23, 42);
-      doc.text("6. Observations", 14, y);
+      doc.text("7. Observations", 14, y);
 
       doc.setFontSize(9);
       doc.setFont("helvetica", "normal");
@@ -318,6 +389,59 @@ export async function GET(
       doc.text(lines, 14, y + 6);
       y += 6 + lines.length * 4 + 10;
     }
+
+    // ═══════════════════════════════════════
+    // SYNTHÈSE GÉNÉRALE DU VOYAGE
+    // ═══════════════════════════════════════
+    if (y > 245) { doc.addPage(); y = 20; }
+
+    const restant = prevision > 0 ? prevision - totalFrais : null;
+
+    doc.setDrawColor(203, 213, 225);
+    doc.setLineWidth(0.3);
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(14, y, 182, restant !== null ? 34 : 26, 2, 2, "FD");
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text("SYNTHÈSE GÉNÉRALE DU VOYAGE", 20, y + 8);
+
+    doc.setFontSize(8.5);
+    doc.setFont("helvetica", "normal");
+    doc.setTextColor(71, 85, 105);
+    doc.text("Budget prévu", 20, y + 16);
+    doc.text("Total réel du voyage", 82, y + 16);
+    doc.text(restant !== null && restant < 0 ? "Dépassement" : "Restant", 144, y + 16);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtMontant(prevision), 20, y + 22.5);
+    doc.setTextColor(190, 18, 60);
+    doc.text(fmtMontant(totalFrais), 82, y + 22.5);
+    if (restant !== null) {
+      doc.setTextColor(...(restant < 0 ? [190, 18, 60] as [number, number, number] : [21, 128, 61] as [number, number, number]));
+      doc.text(fmtMontant(Math.abs(restant)), 144, y + 22.5);
+    } else {
+      doc.setTextColor(148, 163, 184);
+      doc.text("—", 144, y + 22.5);
+    }
+
+    if (restant !== null) {
+      doc.setFontSize(7.5);
+      doc.setFont("helvetica", "italic");
+      doc.setTextColor(100, 116, 139);
+      doc.text(
+        restant < 0
+          ? `Le voyage a dépassé le budget prévu de ${fmtMontant(Math.abs(restant))}.`
+          : `Le voyage a coûté moins que prévu, ${fmtMontant(restant)} n'ont pas été consommés.`,
+        20,
+        y + 29
+      );
+    }
+
+    y += (restant !== null ? 34 : 26) + 10;
 
     // ═══════════════════════════════════════
     // SIGNATURES

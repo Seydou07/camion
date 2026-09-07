@@ -52,7 +52,6 @@ export default function CamionsPage() {
   const [capaciteTonnes, setCapaciteTonnes] = useState("");
   const [statut, setStatut] = useState("en_service");
   const [chauffeurId, setChauffeurId] = useState("aucune");
-  const [apprentiId, setApprentiId] = useState("aucune");
   const [kilometrageActuel, setKilometrageActuel] = useState("0");
   const [dateMiseService, setDateMiseService] = useState("");
   const [prochaineVisite, setProchaineVisite] = useState("");
@@ -166,7 +165,6 @@ export default function CamionsPage() {
     setCapaciteTonnes("");
     setStatut("en_service");
     setChauffeurId("aucune");
-    setApprentiId("aucune");
     setKilometrageActuel("0");
     setDateMiseService(new Date().toISOString().split("T")[0]);
     setProchaineVisite("");
@@ -193,7 +191,6 @@ export default function CamionsPage() {
     setCapaciteTonnes(String(camion.capaciteTonnes));
     setStatut(camion.statut);
     setChauffeurId(camion.chauffeurId ? String(camion.chauffeurId) : "aucune");
-    setApprentiId(camion.apprentiId ? String(camion.apprentiId) : "aucune");
     setKilometrageActuel(String(camion.kilometrageActuel));
     setDateMiseService(camion.dateMiseService ? new Date(camion.dateMiseService).toISOString().split("T")[0] : "");
     setProchaineVisite(camion.prochaineVisite ? new Date(camion.prochaineVisite).toISOString().split("T")[0] : "");
@@ -253,7 +250,6 @@ export default function CamionsPage() {
       dateMiseService,
       prochaineVisite: prochaineVisite || null,
       chauffeurId: chauffeurId === "aucune" ? null : parseInt(chauffeurId),
-      apprentiId: apprentiId === "aucune" ? null : parseInt(apprentiId),
       annee,
       numeroChassis,
       couleur,
@@ -300,30 +296,13 @@ export default function CamionsPage() {
       });
   };
 
-  // Filtrer les chauffeurs disponibles
+  // Filtrer les chauffeurs disponibles (pas déjà titulaires d'un autre camion)
   const getChauffeursOptions = () => {
     const opts = [{ value: "aucune", label: "Aucun chauffeur assigné" }];
 
     chauffeurs.forEach((ch) => {
       const isAvailable = !ch.camion || (editingCamion && ch.camion.id === editingCamion.id);
-      if (isAvailable && String(ch.id) !== apprentiId) {
-        opts.push({
-          value: String(ch.id),
-          label: `${ch.prenom || ""} ${ch.nom}`,
-        });
-      }
-    });
-
-    return opts;
-  };
-
-  // Filtrer les apprentis disponibles (pas titulaires ailleurs, pas le chauffeur sélectionné)
-  const getApprentisOptions = () => {
-    const opts = [{ value: "aucune", label: "Aucun apprenti assigné" }];
-
-    chauffeurs.forEach((ch) => {
-      const isAvailable = !ch.camion || (editingCamion && ch.camion.id === editingCamion.id);
-      if (isAvailable && String(ch.id) !== chauffeurId) {
+      if (isAvailable) {
         opts.push({
           value: String(ch.id),
           label: `${ch.prenom || ""} ${ch.nom}`,
@@ -631,16 +610,9 @@ export default function CamionsPage() {
                   <Select label="Statut *" value={statut} onChange={(value) => setStatut(value)} options={[
                     { value: "en_service", label: "En service" }, { value: "en_panne", label: "En panne" }, { value: "en_attente", label: "En attente" }, { value: "hors_service", label: "Hors service" }
                   ]} />
-                  <Select label="Chauffeur titulaire" value={chauffeurId} onChange={(value) => {
-                    setChauffeurId(value);
-                    if (value !== "aucune" && value === apprentiId) setApprentiId("aucune");
-                  }} options={getChauffeursOptions()} />
+                  <Select label="Chauffeur titulaire" value={chauffeurId} onChange={setChauffeurId} options={getChauffeursOptions()} />
                 </div>
                 <div className="grid grid-cols-2 gap-4">
-                  <Select label="Apprenti" value={apprentiId} onChange={(value) => {
-                    setApprentiId(value);
-                    if (value !== "aucune" && value === chauffeurId) setChauffeurId("aucune");
-                  }} options={getApprentisOptions()} />
                   <Input label="Kilométrage actuel" type="number" value={kilometrageActuel} onChange={(e) => setKilometrageActuel(e.target.value)} disabled={!!editingCamion} />
                 </div>
                 <div className="grid grid-cols-2 gap-4">

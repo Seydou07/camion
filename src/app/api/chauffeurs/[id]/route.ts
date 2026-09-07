@@ -16,6 +16,8 @@ export async function GET(
       where: { id: chauffeurId },
       include: {
         camion: true,
+        titulaire: { select: { id: true, nom: true, prenom: true } },
+        apprentis: { select: { id: true, nom: true, prenom: true } },
         carburants: {
           orderBy: { createdAt: "desc" },
           take: 10,
@@ -70,6 +72,20 @@ export async function PUT(
       );
     }
 
+    // Un chauffeur en cours d'édition ne peut pas se désigner lui-même comme titulaire
+    const newTitulaireId =
+      body.titulaireId !== undefined
+        ? body.titulaireId && body.titulaireId !== "aucun"
+          ? parseInt(body.titulaireId)
+          : null
+        : undefined;
+    if (newTitulaireId === chauffeurId) {
+      return NextResponse.json(
+        { error: "Un chauffeur ne peut pas être son propre titulaire" },
+        { status: 400 }
+      );
+    }
+
     // Mise à jour de base
     const chauffeur = await prisma.chauffeur.update({
       where: { id: chauffeurId },
@@ -79,6 +95,10 @@ export async function PUT(
         telephone: body.telephone || null,
         numeroPermis: body.numeroPermis || null,
         statut: body.statut || "actif",
+        numeroCnib: body.numeroCnib || null,
+        dateExpirationCnib: body.dateExpirationCnib ? new Date(body.dateExpirationCnib) : null,
+        estApprenti: body.estApprenti !== undefined ? Boolean(body.estApprenti) : undefined,
+        titulaireId: newTitulaireId,
       },
     });
 
@@ -92,7 +112,7 @@ export async function PUT(
 
       if (body.camionId && body.camionId !== "aucun") {
         const cid = parseInt(body.camionId);
-        
+
         // 2. Dissocier le chauffeur éventuellement lié à ce camion
         await prisma.camion.updateMany({
           where: { chauffeurId: { not: null }, id: cid },
@@ -103,6 +123,36 @@ export async function PUT(
         await prisma.camion.update({
           where: { id: cid },
           data: { chauffeurId: chauffeurId },
+        });
+      }
+    }
+
+    // Gestion de la liste des apprentis rattachés à ce titulaire (plusieurs possibles) :
+    // on réconcilie la liste envoyée avec celle actuellement en base.
+    if (Array.isArray(body.apprentiIds)) {
+      const nouvelleListe: number[] = body.apprentiIds
+        .map((v: string | number) => parseInt(String(v)))
+        .filter((v: number) => !isNaN(v) && v !== chauffeurId);
+
+      const actuels = await prisma.chauffeur.findMany({
+        where: { titulaireId: chauffeurId },
+        select: { id: true },
+      });
+      const actuelsIds = actuels.map((a) => a.id);
+
+      const aRetirer = actuelsIds.filter((aId) => !nouvelleListe.includes(aId));
+      const aAjouter = nouvelleListe.filter((aId) => !actuelsIds.includes(aId));
+
+      if (aRetirer.length > 0) {
+        await prisma.chauffeur.updateMany({
+          where: { id: { in: aRetirer }, titulaireId: chauffeurId },
+          data: { titulaireId: null },
+        });
+      }
+      if (aAjouter.length > 0) {
+        await prisma.chauffeur.updateMany({
+          where: { id: { in: aAjouter } },
+          data: { titulaireId: chauffeurId },
         });
       }
     }

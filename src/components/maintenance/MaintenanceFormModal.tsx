@@ -7,7 +7,8 @@ interface MaintenanceFormModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
-  initialData?: any; // If provided, we're editing
+  initialData?: any; // If provided, we're editing an existing intervention
+  prefill?: { camionId?: number | string; type?: string; kilometrage?: number | string }; // Pré-remplissage pour une nouvelle intervention
   camions: any[];
   cartesCarburant: any[];
 }
@@ -17,6 +18,7 @@ export default function MaintenanceFormModal({
   onClose,
   onSuccess,
   initialData,
+  prefill,
   camions,
   cartesCarburant,
 }: MaintenanceFormModalProps) {
@@ -74,15 +76,15 @@ export default function MaintenanceFormModal({
         }
       } else {
         setFormData({
-          camionId: "",
+          camionId: prefill?.camionId ? String(prefill.camionId) : "",
           reference: `REF-${Math.floor(1000 + Math.random() * 9000)}`,
-          type: "mecanique",
-          statut: "planifiee",
+          type: prefill?.type || "mecanique",
+          statut: prefill ? "terminee" : "planifiee",
           garage: "",
           description: "",
           date: new Date().toISOString().split("T")[0],
           dateFin: "",
-          kilometrage: "",
+          kilometrage: prefill?.kilometrage ? String(prefill.kilometrage) : "",
           mainOeuvreCout: "",
           mainOeuvreSource: "budget_vehicule",
           carteCarburantId: "",
@@ -91,7 +93,7 @@ export default function MaintenanceFormModal({
       }
       setError("");
     }
-  }, [isOpen, initialData]);
+  }, [isOpen, initialData, prefill]);
 
   const handleChange = (field: string, value: string) => {
     setFormData((prev) => ({ ...prev, [field]: value }));

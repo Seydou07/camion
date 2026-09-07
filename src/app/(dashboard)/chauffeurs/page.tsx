@@ -7,7 +7,6 @@ import {
   Button,
   Input,
   Select,
-  Badge,
   DataTable,
   Modal,
   Toast,
@@ -15,6 +14,7 @@ import {
   ConfirmModal,
   TableCard,
   Pagination,
+  MultiSelect,
 } from "@/components/ui";
 import { fetcher } from "@/lib/fetcher";
 
@@ -40,7 +40,22 @@ export default function ChauffeursPage() {
   const [telephone, setTelephone] = useState("");
   const [numeroPermis, setNumeroPermis] = useState("");
   const [statut, setStatut] = useState("actif");
+  const [numeroCnib, setNumeroCnib] = useState("");
+  const [dateExpirationCnib, setDateExpirationCnib] = useState("");
   const [camionId, setCamionId] = useState("aucun");
+  const [apprentiIds, setApprentiIds] = useState<number[]>([]);
+  const [filterRole, setFilterRole] = useState("tous");
+
+  // Modale dédiée "Nouvel apprenti"
+  const [isApprentiModalOpen, setIsApprentiModalOpen] = useState(false);
+  const [isSubmittingApprenti, setIsSubmittingApprenti] = useState(false);
+  const [appNom, setAppNom] = useState("");
+  const [appPrenom, setAppPrenom] = useState("");
+  const [appTelephone, setAppTelephone] = useState("");
+  const [appNumeroPermis, setAppNumeroPermis] = useState("");
+  const [appNumeroCnib, setAppNumeroCnib] = useState("");
+  const [appDateExpirationCnib, setAppDateExpirationCnib] = useState("");
+  const [appTitulaireId, setAppTitulaireId] = useState("");
 
   // Toasts
   const [toastMessage, setToastMessage] = useState("");
@@ -72,10 +87,21 @@ export default function ChauffeursPage() {
 
   useEffect(() => {
     setCurrentPage(1);
-  }, [debouncedSearch, filterStatut]);
+  }, [debouncedSearch, filterStatut, filterRole]);
 
-  const totalPages = Math.ceil(chauffeurs.length / pageSize);
-  const paginatedChauffeurs = chauffeurs.slice(
+  // Rôle dérivé : Titulaire (a son camion), Apprenti (enregistré comme tel, rattaché ou non
+  // à un titulaire), ou Sans affectation.
+  const getRole = (ch: any): "titulaire" | "apprenti" | "sans_affectation" => {
+    if (ch.camion) return "titulaire";
+    if (ch.estApprenti) return "apprenti";
+    return "sans_affectation";
+  };
+
+  const chauffeursAffiches =
+    filterRole === "tous" ? chauffeurs : chauffeurs.filter((ch) => getRole(ch) === filterRole);
+
+  const totalPages = Math.ceil(chauffeursAffiches.length / pageSize);
+  const paginatedChauffeurs = chauffeursAffiches.slice(
     (currentPage - 1) * pageSize,
     currentPage * pageSize
   );
@@ -87,7 +113,10 @@ export default function ChauffeursPage() {
     setTelephone("");
     setNumeroPermis("");
     setStatut("actif");
+    setNumeroCnib("");
+    setDateExpirationCnib("");
     setCamionId("aucun");
+    setApprentiIds([]);
     setIsModalOpen(true);
   };
 
@@ -99,8 +128,85 @@ export default function ChauffeursPage() {
     setTelephone(chauffeur.telephone || "");
     setNumeroPermis(chauffeur.numeroPermis || "");
     setStatut(chauffeur.statut);
+    setNumeroCnib(chauffeur.numeroCnib || "");
+    setDateExpirationCnib(
+      chauffeur.dateExpirationCnib ? new Date(chauffeur.dateExpirationCnib).toISOString().split("T")[0] : ""
+    );
     setCamionId(chauffeur.camion?.id ? String(chauffeur.camion.id) : "aucun");
+    setApprentiIds(Array.isArray(chauffeur.apprentis) ? chauffeur.apprentis.map((a: any) => a.id) : []);
     setIsModalOpen(true);
+  };
+
+  const handleOpenApprentiModal = () => {
+    setAppNom("");
+    setAppPrenom("");
+    setAppTelephone("");
+    setAppNumeroPermis("");
+    setAppNumeroCnib("");
+    setAppDateExpirationCnib("");
+    setAppTitulaireId("");
+    setIsApprentiModalOpen(true);
+  };
+
+  // Titulaires disponibles pour rattacher un apprenti : tout chauffeur ayant un camion.
+  // Un titulaire peut avoir plusieurs apprentis, il n'y a pas de limite.
+  const getTitulairesOptions = () =>
+    chauffeurs
+      .filter((ch) => ch.camion)
+      .map((ch) => ({
+        value: String(ch.id),
+        label: `${ch.prenom || ""} ${ch.nom} — ${ch.camion.immatriculation}`.trim(),
+      }));
+
+  // Apprentis pouvant être rattachés au chauffeur en cours d'édition (un titulaire) :
+  // enregistrés comme apprenti, et pas déjà rattachés à un autre titulaire.
+  const getApprentisDisponibles = () =>
+    chauffeurs.filter(
+      (ch) =>
+        ch.estApprenti &&
+        (!ch.titulaire || ch.titulaire.id === editingChauffeur?.id)
+    );
+
+  const handleSubmitApprenti = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSubmittingApprenti(true);
+    try {
+      const res = await fetch("/api/chauffeurs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          nom: appNom,
+          prenom: appPrenom,
+          telephone: appTelephone,
+          numeroPermis: appNumeroPermis,
+          numeroCnib: appNumeroCnib,
+          dateExpirationCnib: appDateExpirationCnib || null,
+          statut: "actif",
+          estApprenti: true,
+          titulaireId: appTitulaireId || null,
+        }),
+      });
+      const nouvelApprenti = await res.json();
+      if (!res.ok) throw new Error(nouvelApprenti.error || "Erreur lors de la création de l'apprenti");
+
+      if (appTitulaireId) {
+        const titulaire = chauffeurs.find((ch) => String(ch.id) === appTitulaireId);
+        setToastMessage(`${appPrenom || ""} ${appNom} enregistré comme apprenti de ${titulaire?.prenom || ""} ${titulaire?.nom || ""}`);
+      } else {
+        setToastMessage(`${appPrenom || ""} ${appNom} enregistré comme apprenti, sans titulaire pour l'instant`);
+      }
+
+      setToastType("success");
+      setShowToast(true);
+      setIsApprentiModalOpen(false);
+      fetchChauffeurs();
+    } catch (err) {
+      setToastMessage(err instanceof Error ? err.message : "Une erreur est survenue");
+      setToastType("error");
+      setShowToast(true);
+    } finally {
+      setIsSubmittingApprenti(false);
+    }
   };
 
   const handleDeleteChauffeur = (id: number, e: React.MouseEvent) => {
@@ -142,7 +248,10 @@ export default function ChauffeursPage() {
       telephone,
       numeroPermis,
       statut,
+      numeroCnib,
+      dateExpirationCnib: dateExpirationCnib || null,
       camionId: camionId === "aucun" ? null : parseInt(camionId),
+      apprentiIds,
     };
 
     const url = editingChauffeur ? `/api/chauffeurs/${editingChauffeur.id}` : "/api/chauffeurs";
@@ -181,7 +290,7 @@ export default function ChauffeursPage() {
   // Filtrer les camions disponibles dans le formulaire
   const getCamionsOptions = () => {
     const opts = [{ value: "aucun", label: "Aucun camion assigné" }];
-    
+
     camions.forEach((c) => {
       // Un camion est disponible s'il n'a pas de chauffeur ou s'il est déjà assigné au chauffeur en cours d'édition
       const isAvailable = !c.chauffeurId || (editingChauffeur && c.chauffeurId === editingChauffeur.id);
@@ -196,7 +305,7 @@ export default function ChauffeursPage() {
     return opts;
   };
 
-  const columns = [
+  const allColumns = [
     {
       key: "nomComplet",
       header: "Nom complet",
@@ -223,13 +332,48 @@ export default function ChauffeursPage() {
       header: "Statut",
       render: (item: any) => (
         <span className={`text-[9px] font-bold uppercase px-2 py-1 rounded-md border ${
-          item.statut === "actif" 
-            ? "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border-green-200 dark:border-green-900/50" 
+          item.statut === "actif"
+            ? "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-300 border-green-200 dark:border-green-900/50"
             : "bg-gray-50 dark:bg-gray-950/30 text-gray-700 dark:text-gray-300 border-gray-200 dark:border-gray-900/50"
         }`}>
           {item.statut === "actif" ? "Actif" : "Inactif"}
         </span>
       ),
+    },
+    {
+      key: "chauffeurAssigne",
+      header: "Chauffeur",
+      render: (item: any) => {
+        if (!item.estApprenti) return <span className="text-slate-300 dark:text-slate-600 text-xs">-</span>;
+        const titulaire = item.titulaire;
+        return titulaire ? (
+          <span className="font-bold text-fleet-blue bg-fleet-blue/10 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-fleet-blue/20 w-fit">
+            {titulaire.prenom || ""} {titulaire.nom}
+          </span>
+        ) : (
+          <span className="text-slate-400 italic text-[10px] font-bold uppercase">Sans titulaire</span>
+        );
+      },
+    },
+    {
+      key: "apprentisAssignes",
+      header: "Apprenti",
+      render: (item: any) => {
+        const apprentis = Array.isArray(item.apprentis) ? item.apprentis : [];
+        if (apprentis.length === 0) return <span className="text-slate-300 dark:text-slate-600 text-xs">-</span>;
+        return (
+          <div className="flex flex-col gap-1">
+            {apprentis.map((a: any) => (
+              <span
+                key={a.id}
+                className="font-bold text-amber-600 bg-amber-50 dark:bg-amber-950/30 px-2.5 py-1 rounded-lg text-[10px] uppercase tracking-wider border border-amber-200 dark:border-amber-900/50 w-fit"
+              >
+                {a.prenom || ""} {a.nom}
+              </span>
+            ))}
+          </div>
+        );
+      },
     },
     {
       key: "camion",
@@ -271,6 +415,15 @@ export default function ChauffeursPage() {
     },
   ];
 
+  // Sur la vue "Titulaires", la colonne Chauffeur (toujours vide sur ces lignes) n'a pas de sens.
+  // Sur la vue "Apprentis", c'est la colonne Apprenti qui n'a pas de sens. On ne les affiche
+  // ensemble que sur les vues mixtes ("Tous les rôles" / "Sans affectation").
+  const columns = allColumns.filter((col) => {
+    if (filterRole === "titulaire" && col.key === "chauffeurAssigne") return false;
+    if (filterRole === "apprenti" && col.key === "apprentisAssignes") return false;
+    return true;
+  });
+
   return (
     <div className="space-y-6">
       {/* Table */}
@@ -304,17 +457,49 @@ export default function ChauffeursPage() {
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-2">
+              {[
+                { value: "tous", label: "Tous les rôles" },
+                { value: "titulaire", label: "Titulaires" },
+                { value: "apprenti", label: "Apprentis" },
+                { value: "sans_affectation", label: "Sans affectation" },
+              ].map((btn) => (
+                <button
+                  key={btn.value}
+                  onClick={() => setFilterRole(btn.value)}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-bold uppercase tracking-wide transition-colors flex-shrink-0 ${
+                    filterRole === btn.value
+                      ? "bg-amber-500 text-white"
+                      : "bg-slate-50 dark:bg-slate-800/50 text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
           </div>
           {isEditor && (
-            <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 transition-all font-bold text-xs uppercase tracking-wide shrink-0 rounded-xl">
-              <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
-              </svg>
-              Nouveau Chauffeur
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                onClick={handleOpenApprentiModal}
+                variant="secondary"
+                className="h-10 px-6 flex items-center gap-2 transition-all font-bold text-xs uppercase tracking-wide rounded-xl"
+              >
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+                Nouvel Apprenti
+              </Button>
+              <Button onClick={handleOpenAddModal} className="h-10 px-6 flex items-center gap-2 transition-all font-bold text-xs uppercase tracking-wide rounded-xl">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M12 4v16m8-8H4" />
+                </svg>
+                Nouveau Chauffeur
+              </Button>
+            </div>
           )}
         </div>
-        
+
         {loading ? (
           <div className="space-y-4 px-6 py-6">
             <Skeleton className="h-10 w-full" />
@@ -331,7 +516,7 @@ export default function ChauffeursPage() {
               currentPage={currentPage}
               totalPages={totalPages}
               pageSize={pageSize}
-              totalItems={chauffeurs.length}
+              totalItems={chauffeursAffiches.length}
               onPageChange={setCurrentPage}
               onPageSizeChange={setPageSize}
             />
@@ -376,6 +561,20 @@ export default function ChauffeursPage() {
             />
           </div>
           <div className="grid grid-cols-2 gap-4">
+            <Input
+              label="N° CNIB / Pièce d'identité"
+              placeholder="Ex: B15083852"
+              value={numeroCnib}
+              onChange={(e) => setNumeroCnib(e.target.value.toUpperCase())}
+            />
+            <Input
+              label="Date d'expiration CNIB"
+              type="date"
+              value={dateExpirationCnib}
+              onChange={(e) => setDateExpirationCnib(e.target.value)}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
             <Select
               label="Statut actuel *"
               value={statut}
@@ -388,9 +587,33 @@ export default function ChauffeursPage() {
             <Select
               label="Camion assigné *"
               value={camionId}
-              onChange={(value) => setCamionId(value)}
+              onChange={setCamionId}
               options={getCamionsOptions()}
             />
+          </div>
+          <div>
+            {camionId === "aucun" ? (
+              <>
+                <label className="block text-[10px] font-black uppercase text-slate-400 ml-1 mb-1.5">
+                  Ses apprentis (optionnel, plusieurs possibles)
+                </label>
+                <p className="text-[10px] text-slate-400 ml-1">
+                  Assignez d&apos;abord un camion à ce chauffeur pour pouvoir lui rattacher des apprentis.
+                </p>
+              </>
+            ) : (
+              <MultiSelect
+                label="Ses apprentis (optionnel, plusieurs possibles)"
+                placeholder="Aucun apprenti sélectionné"
+                emptyMessage="Aucun apprenti disponible — Chauffeurs → Nouvel Apprenti pour en enregistrer un."
+                options={getApprentisDisponibles().map((ap: any) => ({
+                  value: String(ap.id),
+                  label: `${ap.prenom || ""} ${ap.nom}`.trim(),
+                }))}
+                selected={apprentiIds.map(String)}
+                onChange={(values) => setApprentiIds(values.map((v) => parseInt(v)))}
+              />
+            )}
           </div>
 
           <div className="flex justify-end gap-3 pt-4 border-t border-gray-100">
@@ -399,6 +622,79 @@ export default function ChauffeursPage() {
             </Button>
             <Button type="submit" loading={isSubmitting}>
               {editingChauffeur ? "Sauvegarder" : "Créer le chauffeur"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Nouvel Apprenti — crée le chauffeur, rattaché ou non à un titulaire */}
+      <Modal
+        isOpen={isApprentiModalOpen}
+        onClose={() => setIsApprentiModalOpen(false)}
+        title="Enregistrer un nouvel apprenti"
+      >
+        <form onSubmit={handleSubmitApprenti} className="space-y-4">
+          <p className="text-xs text-slate-500 dark:text-slate-400 -mt-1">
+            Le rattachement à un titulaire est optionnel : vous pouvez enregistrer l&apos;apprenti
+            seul et le rattacher plus tard depuis la fiche du titulaire.
+          </p>
+          <div className="grid grid-cols-2 gap-4">
+            <Input
+              label="Prénom"
+              placeholder="Ex: Moussa"
+              value={appPrenom}
+              onChange={(e) => setAppPrenom(e.target.value)}
+            />
+            <Input
+              label="Nom *"
+              placeholder="Ex: Diallo"
+              value={appNom}
+              onChange={(e) => setAppNom(e.target.value)}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <Input
+              label="Téléphone"
+              placeholder="Ex: +226 76 24 46 09"
+              value={appTelephone}
+              onChange={(e) => setAppTelephone(e.target.value)}
+            />
+            <Input
+              label="N° Permis de Conduire"
+              placeholder="Optionnel"
+              value={appNumeroPermis}
+              onChange={(e) => setAppNumeroPermis(e.target.value.toUpperCase())}
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <Input
+              label="N° CNIB / Pièce d'identité"
+              placeholder="Ex: B15083852"
+              value={appNumeroCnib}
+              onChange={(e) => setAppNumeroCnib(e.target.value.toUpperCase())}
+            />
+            <Input
+              label="Date d'expiration CNIB"
+              type="date"
+              value={appDateExpirationCnib}
+              onChange={(e) => setAppDateExpirationCnib(e.target.value)}
+            />
+          </div>
+          <Select
+            label="Titulaire auquel le rattacher (optionnel)"
+            value={appTitulaireId}
+            onChange={(value) => setAppTitulaireId(value)}
+            placeholder="Aucun pour l'instant"
+            options={getTitulairesOptions()}
+          />
+
+          <div className="flex justify-end gap-3 pt-4 border-t border-gray-100 dark:border-slate-700">
+            <Button type="button" variant="ghost" onClick={() => setIsApprentiModalOpen(false)}>
+              Annuler
+            </Button>
+            <Button type="submit" loading={isSubmittingApprenti}>
+              Enregistrer l&apos;apprenti
             </Button>
           </div>
         </form>
