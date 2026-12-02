@@ -137,7 +137,8 @@ export function UserFormModal({ utilisateur, estMoi, dernierAdmin, onClose, onSa
 
         {!edition && (
           <Section
-            title="Mot de passe"
+            title="Mot de passe provisoire"
+            description="La personne devra le remplacer par son propre mot de passe à sa première connexion."
             action={
               <Button type="button" variant="ghost" size="sm" onClick={generer}>
                 Générer

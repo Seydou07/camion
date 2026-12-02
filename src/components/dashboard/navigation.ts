@@ -89,6 +89,7 @@ export function titleFor(pathname: string): string {
   if (pathname.startsWith("/camions/")) return "Fiche camion";
   if (pathname.startsWith("/voyages/")) return "Fiche voyage";
   if (pathname.startsWith("/chauffeurs/")) return "Fiche chauffeur";
+  if (pathname === "/compte") return "Mon compte";
   for (const group of NAVIGATION) {
     const item = group.items.find((i) => isActive(pathname, i.href));
     if (item) return item.label;

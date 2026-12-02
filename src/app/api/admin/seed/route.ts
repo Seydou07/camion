@@ -100,7 +100,7 @@ export async function POST(request: Request) {
     // 1. Admin user
     const hashedPassword = await bcrypt.hash(adminPassword, 12);
     await prisma.user.create({
-      data: { email: adminEmail, password: hashedPassword, name: `Admin ${brand.name}`, role: "admin" },
+      data: { email: adminEmail, password: hashedPassword, name: `Admin ${brand.name}`, role: "admin", doitChangerMotDePasse: true },
     });
 
     // 2. Chauffeurs depuis les données complètes

@@ -2,6 +2,7 @@ import { NextAuthOptions } from "next-auth";
 import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
+import { estFaible } from "@/lib/mot-de-passe";
 
 // Hash factice : comparé quand l'email n'existe pas, pour que le temps de
 // réponse ne révèle pas quels comptes existent (énumération d'utilisateurs).
@@ -70,11 +71,21 @@ export const authOptions: NextAuthOptions = {
         }
 
         echecs.delete(email);
+
+        // Mot de passe provisoire (créé par un admin) ou trop faible (ancien
+        // compte, mot de passe publié) : changement obligatoire avant tout accès.
+        const doitChanger = user.doitChangerMotDePasse || estFaible(password, user.email);
+        await prisma.user.update({
+          where: { id: user.id },
+          data: { derniereConnexion: new Date(), ...(doitChanger && !user.doitChangerMotDePasse ? { doitChangerMotDePasse: true } : {}) },
+        });
+
         return {
           id: String(user.id),
           email: user.email,
           name: user.name,
           role: user.role,
+          doitChangerMotDePasse: doitChanger,
         };
       },
     }),
@@ -84,10 +95,24 @@ export const authOptions: NextAuthOptions = {
     maxAge: 7 * 24 * 60 * 60, // 7 jours
   },
   callbacks: {
-    async jwt({ token, user }) {
+    async jwt({ token, user, trigger }) {
       if (user) {
         token.role = user.role;
         token.id = user.id;
+        token.doitChangerMotDePasse = Boolean(user.doitChangerMotDePasse);
+      }
+      // Après un changement de mot de passe ou d'identifiant : on relit le compte.
+      if (trigger === "update" && token.id) {
+        const compte = await prisma.user.findUnique({
+          where: { id: Number(token.id) },
+          select: { name: true, email: true, role: true, doitChangerMotDePasse: true },
+        });
+        if (compte) {
+          token.name = compte.name;
+          token.email = compte.email;
+          token.role = compte.role;
+          token.doitChangerMotDePasse = compte.doitChangerMotDePasse;
+        }
       }
       return token;
     },
@@ -95,6 +120,9 @@ export const authOptions: NextAuthOptions = {
       if (session.user) {
         (session.user as Record<string, unknown>).role = token.role;
         (session.user as Record<string, unknown>).id = token.id;
+        session.user.doitChangerMotDePasse = Boolean(token.doitChangerMotDePasse);
+        if (token.name) session.user.name = token.name;
+        if (token.email) session.user.email = token.email;
       }
       return session;
     },

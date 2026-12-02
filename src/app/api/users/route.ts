@@ -75,7 +75,8 @@ export async function POST(request: NextRequest) {
 
     const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
     const user = await prisma.user.create({
-      data: { name, email, password: hashedPassword, role },
+      // Mot de passe provisoire : la personne choisit le sien à sa première connexion.
+      data: { name, email, password: hashedPassword, role, doitChangerMotDePasse: true },
       select: PUBLIC_USER_FIELDS,
     });
 

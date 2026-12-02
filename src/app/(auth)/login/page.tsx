@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import { CircleAlert, Eye, EyeOff } from "lucide-react";
@@ -21,6 +21,15 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [aInstaller, setAInstaller] = useState(false);
+
+  // Base sans aucun compte : on propose la création du compte administrateur.
+  useEffect(() => {
+    fetch("/api/installation")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setAInstaller(d?.installe === false))
+      .catch(() => {});
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -63,6 +72,16 @@ export default function LoginPage() {
           <div className="mb-8 lg:hidden">
             <Logo variant="light" />
           </div>
+
+          {aInstaller && (
+            <div className="mb-8 rounded-lg border border-brand-200 bg-brand-50 p-4">
+              <p className="text-sm font-medium text-brand-900">Première utilisation</p>
+              <p className="mt-1 text-[13px] text-brand-800">Aucun compte n&apos;existe encore. Créez le compte administrateur pour commencer.</p>
+              <Button className="mt-3" size="sm" onClick={() => router.push("/installation")}>
+                Créer le compte administrateur
+              </Button>
+            </div>
+          )}
 
           <h1 className="text-2xl font-semibold tracking-tight text-slate-900">Connexion</h1>
           <p className="mt-1.5 text-sm text-slate-500">Accédez à votre espace de gestion.</p>

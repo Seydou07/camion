@@ -53,7 +53,11 @@ export function PasswordResetModal({ utilisateur, estMoi, onClose }: PasswordRes
       onClose={onClose}
       size="sm"
       title={estMoi ? "Changer mon mot de passe" : `Réinitialiser le mot de passe de ${utilisateur.name}`}
-      description="L'ancien mot de passe cessera de fonctionner immédiatement."
+      description={
+        estMoi
+          ? "L'ancien mot de passe cessera de fonctionner immédiatement."
+          : "Mot de passe provisoire : la personne devra en choisir un nouveau à sa prochaine connexion."
+      }
       preventClose={envoi}
       footer={
         <>

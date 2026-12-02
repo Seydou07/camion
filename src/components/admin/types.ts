@@ -8,6 +8,9 @@ export interface Utilisateur {
   email: string;
   role: string;
   createdAt: string;
+  /** Mot de passe provisoire pas encore remplacé par la personne. */
+  doitChangerMotDePasse?: boolean;
+  derniereConnexion?: string | null;
 }
 
 export interface JournalEntree {

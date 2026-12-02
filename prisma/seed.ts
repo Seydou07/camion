@@ -30,7 +30,7 @@ async function main() {
   // 1. Admin user
   const hashedPassword = await bcrypt.hash(adminPassword, 12);
   await prisma.user.create({
-    data: { email: adminEmail, password: hashedPassword, name: "Administrateur", role: "admin" },
+    data: { email: adminEmail, password: hashedPassword, name: "Administrateur", role: "admin", doitChangerMotDePasse: true },
   });
   console.log(`Utilisateur admin créé (${adminEmail}).`);
 

@@ -110,3 +110,22 @@ rechargement au retour sur l'onglet ; cache de 30 s des comptes côté API
 (vidé à chaque modification) ; cache des liens signés (45 min) ;
 `connection_limit=1` sur le pooler Supabase. `/api/sante` (admin) mesure la
 latence et conseille la région Vercel la plus proche de la base.
+
+## 2026-12-03 — Comptes : installation et mot de passe provisoire
+
+**Contexte.** Besoin d'un accès initial sans laisser de mot de passe par défaut
+dans un dépôt de code (l'ancien `admin123` avait été publié).
+
+**Décision.**
+- Base sans compte : la page de connexion propose « Créer le compte
+  administrateur » (`/installation`, `POST /api/installation`, possible une
+  seule fois, verrou SQL). Aucun identifiant par défaut.
+- Un compte créé par un administrateur, ou dont il réinitialise le mot de
+  passe, reçoit un mot de passe provisoire (`User.doitChangerMotDePasse`).
+- À la connexion, un mot de passe provisoire ou ne respectant pas la politique
+  (10 caractères, lettres et chiffres, pas un mot de passe courant) impose le
+  changement : pages redirigées vers `/premiere-connexion`, API en 403
+  (`MOT_DE_PASSE_A_CHANGER`), sauf `/api/compte`.
+- « Mon compte » (`/compte`) : changement de mot de passe, dernière connexion.
+
+**Conséquences.** Migration `20261203090000_comptes_premiere_connexion`.

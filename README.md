@@ -48,12 +48,11 @@ npx prisma migrate deploy   # applique les migrations du dossier prisma/migratio
 npm run dev                 # http://localhost:3000
 ```
 
-Créer le premier administrateur (base vide) :
-
-- soit `ADMIN_SEED_PASSWORD="..." npx prisma db seed` (⚠ efface la base puis charge le jeu de données initial) ;
-- soit `POST /api/admin/seed` avec `{ "secret": "<ADMIN_SEED_SECRET>" }` (voir « Initialisation »).
-
-Changer le mot de passe administrateur dès la première connexion.
+Premier administrateur : sur une base sans aucun compte, la page de connexion
+propose **« Créer le compte administrateur »** ; la personne qui installe choisit
+son identifiant et son mot de passe (aucun identifiant par défaut).
+Les autres comptes se créent dans Administration › Utilisateurs avec un mot de
+passe provisoire, que chacun remplace à sa première connexion.
 
 ## Variables d'environnement
 

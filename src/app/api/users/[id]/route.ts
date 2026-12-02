@@ -57,6 +57,8 @@ export async function PUT(
     const passwordChange = body.password !== undefined && body.password !== null && body.password !== "";
     if (passwordChange) {
       updateData.password = await bcrypt.hash(lireMotDePasse(body.password), BCRYPT_ROUNDS);
+      // Réinitialisé par un administrateur pour quelqu'un d'autre : mot de passe provisoire.
+      updateData.doitChangerMotDePasse = userId !== auth.userId;
     }
     const newRole = body.role !== undefined ? lireRole(body.role, "utilisateur") : undefined;
 

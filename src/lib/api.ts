@@ -29,6 +29,8 @@ export interface AuthContext {
   userId: number;
   role: Role;
   name: string;
+  /** Mot de passe provisoire : seules les routes du compte restent accessibles. */
+  doitChangerMotDePasse: boolean;
 }
 
 const MSG_NON_CONNECTE = "Authentification requise";
@@ -67,10 +69,10 @@ export async function getAuthContext(): Promise<AuthContext | null> {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, role: true, name: true },
+      select: { id: true, role: true, name: true, doitChangerMotDePasse: true },
     });
     const ctx = user && (ROLES.ALL as string[]).includes(user.role)
-      ? { userId: user.id, role: user.role as Role, name: user.name }
+      ? { userId: user.id, role: user.role as Role, name: user.name, doitChangerMotDePasse: user.doitChangerMotDePasse }
       : null;
     cacheUtilisateurs.set(userId, { ctx, expire: Date.now() + CACHE_UTILISATEUR_MS });
     return ctx;
@@ -102,6 +104,12 @@ export async function requireRoles(
   const ctx = await getAuthContext();
   if (!ctx) {
     return NextResponse.json({ error: MSG_NON_CONNECTE }, { status: 401 });
+  }
+  if (ctx.doitChangerMotDePasse) {
+    return NextResponse.json(
+      { error: "Choisissez votre mot de passe avant d'utiliser l'application.", code: "MOT_DE_PASSE_A_CHANGER" },
+      { status: 403 }
+    );
   }
   if (!roles.includes(ctx.role)) {
     return NextResponse.json({ error: forbiddenMessage }, { status: 403 });

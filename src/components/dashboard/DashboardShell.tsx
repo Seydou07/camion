@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import useSWR from "swr";
-import { Bell, ChevronsUpDown, LogOut, Menu, Moon, Sun, X } from "lucide-react";
+import { Bell, ChevronsUpDown, KeyRound, LogOut, Menu, Moon, Sun, X } from "lucide-react";
 import { useDarkMode } from "@/contexts/DarkModeContext";
 import { Logo } from "@/components/common/Logo";
 import { fetcher } from "@/lib/fetcher";
@@ -103,6 +103,14 @@ function UserMenu({ name, email, role }: { name: string; email?: string | null; 
             <p className="truncate text-sm font-medium text-slate-900 dark:text-white">{name}</p>
             {email && <p className="truncate text-xs text-slate-500">{email}</p>}
           </div>
+          <Link
+            href="/compte"
+            onClick={() => setOpen(false)}
+            className="flex w-full items-center gap-2 px-3 py-2 text-sm text-slate-700 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800"
+          >
+            <KeyRound className="size-4" />
+            Mon compte
+          </Link>
           <button
             type="button"
             onClick={() => signOut({ callbackUrl: "/login" })}

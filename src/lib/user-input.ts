@@ -1,5 +1,6 @@
 import { ApiError, optEnum } from "./api";
 import { ROLES, type Role } from "./rbac";
+import { verifierPolitique } from "./mot-de-passe";
 
 export const PASSWORD_MIN_LENGTH = 8;
 export const BCRYPT_ROUNDS = 12;
@@ -11,6 +12,8 @@ export const PUBLIC_USER_FIELDS = {
   email: true,
   role: true,
   createdAt: true,
+  doitChangerMotDePasse: true,
+  derniereConnexion: true,
 } as const;
 
 export function lireEmail(value: unknown): string {
@@ -34,6 +37,15 @@ export function lireMotDePasse(value: unknown): string {
     throw new ApiError(`Le mot de passe doit contenir au moins ${PASSWORD_MIN_LENGTH} caractères`);
   }
   if (value.length > 128) throw new ApiError("Mot de passe trop long (128 caractères maximum)");
+  return value;
+}
+
+/** Mot de passe définitif choisi par la personne : politique complète. */
+export function lireNouveauMotDePasse(value: unknown, email?: string | null): string {
+  if (typeof value !== "string") throw new ApiError("Mot de passe invalide");
+  if (value.length > 128) throw new ApiError("Mot de passe trop long (128 caractères maximum)");
+  const { valide, erreurs } = verifierPolitique(value, email);
+  if (!valide) throw new ApiError(`Mot de passe refusé : ${erreurs.join(" ")}`);
   return value;
 }
 

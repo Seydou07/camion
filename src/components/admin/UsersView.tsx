@@ -136,7 +136,20 @@ function UsersAdmin({ monId }: { monId: number | null }) {
     },
     { key: "email", header: "E-mail", hideBelow: "sm", render: (u) => <span className="break-all">{u.email}</span> },
     { key: "role", header: "Rôle", render: (u) => <StatusBadge map={ROLES} value={u.role} /> },
-    { key: "createdAt", header: "Créé le", hideBelow: "md", render: (u) => <span className="tabular whitespace-nowrap">{dateCourte(u.createdAt)}</span> },
+    {
+      key: "connexion",
+      header: "Connexion",
+      hideBelow: "md",
+      render: (u) =>
+        u.doitChangerMotDePasse ? (
+          <Badge tone="warning">Mot de passe provisoire</Badge>
+        ) : (
+          <span className="tabular whitespace-nowrap text-slate-500">
+            {u.derniereConnexion ? `Vu le ${dateCourte(u.derniereConnexion)}` : "Jamais connecté"}
+          </span>
+        ),
+    },
+    { key: "createdAt", header: "Créé le", hideBelow: "lg", render: (u) => <span className="tabular whitespace-nowrap">{dateCourte(u.createdAt)}</span> },
     {
       key: "actions",
       header: <span className="sr-only">Actions</span>,

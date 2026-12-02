@@ -35,6 +35,7 @@ const REPERES = {
   "20260906231144_apprenti_titulaire_relation": `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'chauffeurs' AND column_name = 'titulaire_id') AS ok`,
   "20261112120000_stock_pieces": `SELECT to_regclass('public.articles_stock') IS NOT NULL AS ok`,
   "20261202100000_coherence_flotte": `SELECT to_regclass('public.releves_compteur') IS NOT NULL AS ok`,
+  "20261203090000_comptes_premiere_connexion": `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'users' AND column_name = 'doit_changer_mot_de_passe') AS ok`,
 };
 
 const prisma = new PrismaClient({ datasources: { db: { url } } });

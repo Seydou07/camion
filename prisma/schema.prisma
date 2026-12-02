@@ -15,6 +15,11 @@ model User {
   name      String
   role      String   @default("gestionnaire") // "admin" or "gestionnaire"
   createdAt DateTime @default(now()) @map("created_at")
+  /// Mot de passe provisoire (création par un admin, réinitialisation, mot de passe faible) :
+  /// la personne doit le remplacer à sa prochaine connexion avant d'accéder à l'application.
+  doitChangerMotDePasse Boolean  @default(false) @map("doit_changer_mot_de_passe")
+  derniereConnexion     DateTime? @map("derniere_connexion")
+  motDePasseModifieLe   DateTime? @map("mot_de_passe_modifie_le")
 
   historyLogs HistoryLog[]
 
