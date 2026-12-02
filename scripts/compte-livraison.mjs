@@ -12,17 +12,51 @@
  *   npm run compte:livraison -- --email directeur@client.bf --reinitialiser
  */
 import { randomInt } from "node:crypto";
+import { existsSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
 import bcrypt from "bcryptjs";
 import { PrismaClient } from "@prisma/client";
 
 const ALPHABET_LETTRES = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"; // sans I, O, l, o (confusions)
 const ALPHABET_CHIFFRES = "23456789"; // sans 0 ni 1
 
+/**
+ * Valeur d'une option. Les mots suivants sont regroupés jusqu'à la prochaine
+ * option : PowerShell transmet parfois « Nom du client » en trois morceaux.
+ */
 function argument(nom) {
   const i = process.argv.indexOf(`--${nom}`);
   if (i === -1) return undefined;
-  const v = process.argv[i + 1];
-  return v && !v.startsWith("--") ? v : true;
+  const mots = [];
+  for (let j = i + 1; j < process.argv.length && !process.argv[j].startsWith("--"); j++) mots.push(process.argv[j]);
+  return mots.length ? mots.join(" ") : true;
+}
+
+/** Lit .env s'il existe, sinon demande l'adresse de la base dans le terminal (jamais enregistrée). */
+async function obtenirUrlBase() {
+  if (!process.env.DATABASE_URL && existsSync(".env")) {
+    try {
+      process.loadEnvFile(".env");
+    } catch {
+      // fichier illisible : on demande l'adresse
+    }
+  }
+  if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+
+  console.log("\nAdresse de la base du client introuvable (.env absent).");
+  console.log("Copiez-la depuis Vercel : projet › Settings › Environment Variables › DATABASE_URL (bouton « Reveal »).");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const url = (await rl.question("Collez DATABASE_URL puis Entrée : ")).trim().replace(/^["']|["']$/g, "");
+  rl.close();
+  // Efface la ligne saisie de l'écran (elle contient le mot de passe de la base).
+  process.stdout.write("\x1b[1A\x1b[2K");
+  if (!/^postgres(ql)?:\/\//.test(url)) {
+    console.error("Adresse invalide : elle doit commencer par postgresql://");
+    process.exit(1);
+  }
+  process.env.DATABASE_URL = url;
+  process.env.DIRECT_URL ??= url;
+  return url;
 }
 
 /** 3 groupes de 4 caractères (ex. Hx7k-Rm4p-Qa9w) : ~68 bits d'entropie, facile à dicter. */
@@ -44,12 +78,8 @@ async function main() {
     console.error('Indiquez l\'e-mail du client : npm run compte:livraison -- --email directeur@client.bf --nom "Nom"');
     process.exit(1);
   }
-  if (!process.env.DATABASE_URL) {
-    console.error("DATABASE_URL absent : renseignez la base du client dans .env avant de lancer la commande.");
-    process.exit(1);
-  }
-
-  const prisma = new PrismaClient();
+  const url = await obtenirUrlBase();
+  const prisma = new PrismaClient({ datasources: { db: { url } } });
   try {
     const existant = await prisma.user.findFirst({ where: { email: { equals: email, mode: "insensitive" } } });
     if (existant && !reinitialiser) {

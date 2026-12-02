@@ -56,7 +56,8 @@ passe provisoire, que chacun remplace à sa première connexion.
 
 ### Livraison à un client
 
-Avec la base du client dans `.env` (`DATABASE_URL`) :
+Depuis le dossier du projet (si `.env` est absent, la commande demande de coller
+la `DATABASE_URL` du client, copiée depuis Vercel ; elle n'est enregistrée nulle part) :
 
 ```bash
 npm run compte:livraison -- --email directeur@client.bf --nom "Nom du client"
