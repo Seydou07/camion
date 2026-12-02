@@ -144,3 +144,12 @@ dans un dépôt de code (l'ancien `admin123` avait été publié).
   sur toutes les instances Vercel) ; débloqué par une réinitialisation admin.
 - Toute session ouverte avant le dernier changement de mot de passe est
   refusée par l'API (version du mot de passe dans le jeton).
+
+## 2026-12-03 — Région d'exécution
+
+**Contexte.** Base Supabase en Irlande (`eu-west-1`), fonctions Vercel à
+Washington (`iad1`) par défaut : chaque requête SQL traversait l'Atlantique.
+
+**Décision.** `vercel.json` fixe la région des fonctions à Dublin (`dub1`).
+Si la base change de région, adapter cette valeur (`/api/sante` indique la
+région conseillée).
