@@ -44,7 +44,7 @@ const MSG_ADMIN =
  * d'API. Vidé dès qu'un compte est modifié ou supprimé (invaliderCacheUtilisateur).
  */
 const CACHE_UTILISATEUR_MS = 30_000;
-const cacheUtilisateurs = new Map<number, { ctx: AuthContext | null; expire: number }>();
+const cacheUtilisateurs = new Map<number, { ctx: AuthContext | null; versionMotDePasse: number; expire: number }>();
 
 /** À appeler après toute modification ou suppression d'un compte. */
 export function invaliderCacheUtilisateur(userId?: number) {
@@ -61,21 +61,27 @@ export async function getAuthContext(): Promise<AuthContext | null> {
   try {
     const session = await getServerSession(authOptions);
     const rawId = (session?.user as { id?: string } | undefined)?.id;
+    const versionSession = session?.user?.versionMotDePasse ?? 0;
     const userId = rawId ? Number(rawId) : NaN;
     if (!Number.isInteger(userId) || userId <= 0) return null;
 
     const enCache = cacheUtilisateurs.get(userId);
-    if (enCache && enCache.expire > Date.now()) return enCache.ctx;
+    if (enCache && enCache.expire > Date.now()) {
+      return enCache.ctx && enCache.versionMotDePasse === versionSession ? enCache.ctx : null;
+    }
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, role: true, name: true, doitChangerMotDePasse: true },
+      select: { id: true, role: true, name: true, doitChangerMotDePasse: true, motDePasseModifieLe: true },
     });
+    const versionCompte = user?.motDePasseModifieLe?.getTime() ?? 0;
     const ctx = user && (ROLES.ALL as string[]).includes(user.role)
       ? { userId: user.id, role: user.role as Role, name: user.name, doitChangerMotDePasse: user.doitChangerMotDePasse }
       : null;
-    cacheUtilisateurs.set(userId, { ctx, expire: Date.now() + CACHE_UTILISATEUR_MS });
-    return ctx;
+    cacheUtilisateurs.set(userId, { ctx, versionMotDePasse: versionCompte, expire: Date.now() + CACHE_UTILISATEUR_MS });
+    // Session ouverte avant le dernier changement de mot de passe : invalide
+    // (déconnecte les autres appareils et une éventuelle session volée).
+    return versionSession === versionCompte ? ctx : null;
   } catch (error) {
     console.error("Erreur de vérification de session:", error);
     return null;

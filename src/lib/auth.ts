@@ -12,6 +12,10 @@ function getDummyHash() {
   return dummyHash;
 }
 
+/** Blocage du compte : 5 échecs consécutifs → 15 minutes (enregistré en base). */
+const MAX_ECHECS_COMPTE = 5;
+const BLOCAGE_MS = 15 * 60 * 1000;
+
 // Limitation simple des tentatives (mémoire du processus) : 10 échecs / 15 min
 // par email. Sur un hébergement multi-instances, prévoir un stockage partagé.
 const MAX_ECHECS = 10;
@@ -63,10 +67,26 @@ export const authOptions: NextAuthOptions = {
           where: { email: { equals: email, mode: "insensitive" } },
         });
 
+        // Compte bloqué après trop d'échecs (état en base : valable sur toutes les instances).
+        if (user?.bloqueJusqua && user.bloqueJusqua.getTime() > Date.now()) {
+          const minutes = Math.ceil((user.bloqueJusqua.getTime() - Date.now()) / 60_000);
+          throw new Error(`COMPTE_BLOQUE:${minutes}`);
+        }
+
         const isPasswordValid = await bcrypt.compare(password, user?.password ?? getDummyHash());
 
         if (!user || !isPasswordValid) {
           enregistrerEchec(email);
+          if (user) {
+            const tentatives = user.tentativesEchouees + 1;
+            await prisma.user.update({
+              where: { id: user.id },
+              data: {
+                tentativesEchouees: tentatives,
+                ...(tentatives >= MAX_ECHECS_COMPTE ? { bloqueJusqua: new Date(Date.now() + BLOCAGE_MS), tentativesEchouees: 0 } : {}),
+              },
+            });
+          }
           throw new Error("Identifiants incorrects");
         }
 
@@ -77,7 +97,12 @@ export const authOptions: NextAuthOptions = {
         const doitChanger = user.doitChangerMotDePasse || estFaible(password, user.email);
         await prisma.user.update({
           where: { id: user.id },
-          data: { derniereConnexion: new Date(), ...(doitChanger && !user.doitChangerMotDePasse ? { doitChangerMotDePasse: true } : {}) },
+          data: {
+            derniereConnexion: new Date(),
+            tentativesEchouees: 0,
+            bloqueJusqua: null,
+            ...(doitChanger && !user.doitChangerMotDePasse ? { doitChangerMotDePasse: true } : {}),
+          },
         });
 
         return {
@@ -86,6 +111,7 @@ export const authOptions: NextAuthOptions = {
           name: user.name,
           role: user.role,
           doitChangerMotDePasse: doitChanger,
+          versionMotDePasse: user.motDePasseModifieLe?.getTime() ?? 0,
         };
       },
     }),
@@ -100,14 +126,16 @@ export const authOptions: NextAuthOptions = {
         token.role = user.role;
         token.id = user.id;
         token.doitChangerMotDePasse = Boolean(user.doitChangerMotDePasse);
+        token.versionMotDePasse = user.versionMotDePasse ?? 0;
       }
       // Après un changement de mot de passe ou d'identifiant : on relit le compte.
       if (trigger === "update" && token.id) {
         const compte = await prisma.user.findUnique({
           where: { id: Number(token.id) },
-          select: { name: true, email: true, role: true, doitChangerMotDePasse: true },
+          select: { name: true, email: true, role: true, doitChangerMotDePasse: true, motDePasseModifieLe: true },
         });
         if (compte) {
+          token.versionMotDePasse = compte.motDePasseModifieLe?.getTime() ?? 0;
           token.name = compte.name;
           token.email = compte.email;
           token.role = compte.role;
@@ -121,6 +149,7 @@ export const authOptions: NextAuthOptions = {
         (session.user as Record<string, unknown>).role = token.role;
         (session.user as Record<string, unknown>).id = token.id;
         session.user.doitChangerMotDePasse = Boolean(token.doitChangerMotDePasse);
+        session.user.versionMotDePasse = token.versionMotDePasse ?? 0;
         if (token.name) session.user.name = token.name;
         if (token.email) session.user.email = token.email;
       }

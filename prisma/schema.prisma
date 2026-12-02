@@ -20,6 +20,9 @@ model User {
   doitChangerMotDePasse Boolean  @default(false) @map("doit_changer_mot_de_passe")
   derniereConnexion     DateTime? @map("derniere_connexion")
   motDePasseModifieLe   DateTime? @map("mot_de_passe_modifie_le")
+  /// Échecs de connexion consécutifs ; le compte est bloqué temporairement au-delà du seuil.
+  tentativesEchouees    Int       @default(0) @map("tentatives_echouees")
+  bloqueJusqua          DateTime? @map("bloque_jusqua")
 
   historyLogs HistoryLog[]
 

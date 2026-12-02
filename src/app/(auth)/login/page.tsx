@@ -38,7 +38,14 @@ export default function LoginPage() {
     try {
       const result = await signIn("credentials", { email: email.trim(), password, redirect: false });
       if (result?.error) {
-        setError("Adresse e-mail ou mot de passe incorrect.");
+        const blocage = /COMPTE_BLOQUE:(\d+)/.exec(result.error);
+        setError(
+          blocage
+            ? `Compte temporairement bloqué après plusieurs essais incorrects. Réessayez dans ${blocage[1]} min ou demandez à l'administrateur de réinitialiser votre mot de passe.`
+            : result.error.includes("Trop de tentatives")
+              ? "Trop de tentatives. Réessayez dans quelques minutes."
+              : "Adresse e-mail ou mot de passe incorrect."
+        );
         return;
       }
       router.push(safeCallback());

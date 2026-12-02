@@ -11,7 +11,8 @@
     "db:migrate": "prisma migrate dev",
     "db:status": "prisma migrate status",
     "vercel-build": "prisma generate && node scripts/deploy-migrations.mjs && next build --webpack",
-    "db:deploy": "node scripts/deploy-migrations.mjs"
+    "db:deploy": "node scripts/deploy-migrations.mjs",
+    "compte:livraison": "node scripts/compte-livraison.mjs"
   },
   "dependencies": {
     "@ducanh2912/next-pwa": "^10.2.9",

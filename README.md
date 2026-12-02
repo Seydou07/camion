@@ -54,6 +54,20 @@ son identifiant et son mot de passe (aucun identifiant par défaut).
 Les autres comptes se créent dans Administration › Utilisateurs avec un mot de
 passe provisoire, que chacun remplace à sa première connexion.
 
+### Livraison à un client
+
+Avec la base du client dans `.env` (`DATABASE_URL`) :
+
+```bash
+npm run compte:livraison -- --email directeur@client.bf --nom "Nom du client"
+```
+
+La commande crée le compte administrateur et affiche **une seule fois** un mot de
+passe provisoire aléatoire, différent pour chaque client. Le client doit le
+remplacer à sa première connexion. Accès perdu :
+`npm run compte:livraison -- --email directeur@client.bf --reinitialiser`.
+Transmettre l'adresse du site et le mot de passe par deux canaux différents.
+
 ## Variables d'environnement
 
 Modèle complet : [`.env.example`](.env.example). Ne jamais commiter de fichier `.env`.

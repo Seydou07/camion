@@ -4,6 +4,7 @@ declare module "next-auth" {
   interface User {
     role?: string;
     doitChangerMotDePasse?: boolean;
+    versionMotDePasse?: number;
   }
 
   interface Session {
@@ -15,6 +16,8 @@ declare module "next-auth" {
       role?: string;
       /** Mot de passe provisoire à remplacer avant tout accès. */
       doitChangerMotDePasse?: boolean;
+      /** Date (ms) du dernier changement de mot de passe connue à l'ouverture de session. */
+      versionMotDePasse?: number;
     };
   }
 }
@@ -24,5 +27,6 @@ declare module "next-auth/jwt" {
     role?: string;
     id?: string;
     doitChangerMotDePasse?: boolean;
+    versionMotDePasse?: number;
   }
 }

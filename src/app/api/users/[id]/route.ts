@@ -59,6 +59,10 @@ export async function PUT(
       updateData.password = await bcrypt.hash(lireMotDePasse(body.password), BCRYPT_ROUNDS);
       // Réinitialisé par un administrateur pour quelqu'un d'autre : mot de passe provisoire.
       updateData.doitChangerMotDePasse = userId !== auth.userId;
+      // Débloque le compte ; pour quelqu'un d'autre, ses sessions ouvertes deviennent invalides.
+      updateData.tentativesEchouees = 0;
+      updateData.bloqueJusqua = null;
+      if (userId !== auth.userId) updateData.motDePasseModifieLe = new Date();
     }
     const newRole = body.role !== undefined ? lireRole(body.role, "utilisateur") : undefined;
 

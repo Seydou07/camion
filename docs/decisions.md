@@ -129,3 +129,18 @@ dans un dépôt de code (l'ancien `admin123` avait été publié).
 - « Mon compte » (`/compte`) : changement de mot de passe, dernière connexion.
 
 **Conséquences.** Migration `20261203090000_comptes_premiere_connexion`.
+
+## 2026-12-03 — Livraison client et protection des mots de passe
+
+**Contexte.** L'application est vendue : chaque client reçoit un accès initial.
+
+**Décision.**
+- `npm run compte:livraison -- --email … --nom "…"` crée le compte
+  administrateur du client avec un mot de passe provisoire aléatoire
+  (3 × 4 caractères, sans caractères ambigus), affiché une seule fois, jamais
+  stocké en clair ni dans le dépôt. `--reinitialiser` en réattribue un.
+- Mots de passe hachés bcrypt (coût 12), jamais renvoyés par l'API.
+- Blocage du compte 15 min après 5 échecs consécutifs (état en base, valable
+  sur toutes les instances Vercel) ; débloqué par une réinitialisation admin.
+- Toute session ouverte avant le dernier changement de mot de passe est
+  refusée par l'API (version du mot de passe dans le jeton).
