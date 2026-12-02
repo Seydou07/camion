@@ -124,8 +124,17 @@ export async function signerUrlsStockage<T>(data: T, ttl = SIGNED_URL_TTL): Prom
   if (refs.size === 0) return data;
 
   const signes = new Map<string, string>();
+  const maintenant = Date.now();
+
+  // 1. Liens encore valides en cache : aucun appel réseau.
+  for (const [cle] of refs) {
+    const enCache = cacheSignatures.get(cle);
+    if (enCache && enCache.expire > maintenant) signes.set(cle, enCache.url);
+  }
+
+  // 2. Signature groupée (un appel par bucket) pour les autres seulement.
   for (const bucket of BUCKETS_PRIVES) {
-    const entries = [...refs.entries()].filter(([, r]) => r.bucket === bucket);
+    const entries = [...refs.entries()].filter(([cle, r]) => r.bucket === bucket && !signes.has(cle));
     if (entries.length === 0) continue;
     try {
       const { data: res, error } = await supabase.storage
@@ -136,11 +145,27 @@ export async function signerUrlsStockage<T>(data: T, ttl = SIGNED_URL_TTL): Prom
         continue;
       }
       res.forEach((item, i) => {
-        if (item.signedUrl && !item.error) signes.set(entries[i][0], item.signedUrl);
+        if (item.signedUrl && !item.error) {
+          signes.set(entries[i][0], item.signedUrl);
+          // Réutilisé jusqu'aux 3/4 de sa durée de validité.
+          cacheSignatures.set(entries[i][0], { url: item.signedUrl, expire: maintenant + ttl * 750 });
+        }
       });
     } catch (error) {
       console.error("Signature d'URL échouée:", error);
     }
   }
+  if (cacheSignatures.size > 5000) purgerCache(maintenant);
   return remplacer(data, signes) as T;
+}
+
+/**
+ * Cache mémoire des liens signés (par instance serveur). Évite un aller-retour
+ * vers Supabase à chaque affichage d'une liste contenant des fichiers.
+ */
+const cacheSignatures = new Map<string, { url: string; expire: number }>();
+
+function purgerCache(maintenant: number) {
+  for (const [cle, v] of cacheSignatures) if (v.expire <= maintenant) cacheSignatures.delete(cle);
+  if (cacheSignatures.size > 5000) cacheSignatures.clear();
 }

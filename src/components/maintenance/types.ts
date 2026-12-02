@@ -3,6 +3,7 @@
  * Les dates arrivent sérialisées en chaînes ISO.
  */
 import { MAINTENANCE_STATUTS, REPARATION_STATUTS, TYPES_REPARATION, humanize, type StatusInfo } from "@/lib/labels";
+import type { StatutEcheance } from "@/lib/maintenance";
 
 export interface CamionLite {
   id: number;
@@ -48,20 +49,35 @@ export interface Reparation {
   piecesChangees: PieceChangee[];
 }
 
+/** Échéance calculée par le serveur (src/lib/maintenance.ts, calculerEcheance). */
+export interface EcheancePlan {
+  statut: StatutEcheance;
+  kilometrageCible: number | null;
+  kmRestants: number | null;
+  dateLimite: string | null;
+  joursRestants: number | null;
+  motif: "km" | "date" | "km_et_date" | null;
+  jamaisRealise: boolean;
+}
+
 export interface MaintenancePlanifiee {
   id: number;
   camionId: number;
   type: string;
   description: string | null;
   frequenceKilometrage: number | null;
+  frequenceJours: number | null;
   kilometrageDernier: number;
+  derniereDate: string | null;
   kilometrageCible: number;
   dateLimite: string | null;
   statut: string;
+  statutEcheance: StatutEcheance;
+  echeance: EcheancePlan;
   camion: CamionLite & { kilometrageActuel: number };
 }
 
-export type AlerteType = "vidange" | "assurance" | "visite";
+export type AlerteType = "vidange" | "entretien" | "assurance" | "visite" | "cnib";
 export type AlerteSeverite = "critique" | "haute" | "moyenne";
 
 export interface Alerte {
@@ -70,6 +86,9 @@ export interface Alerte {
   type: AlerteType;
   severity: AlerteSeverite;
   message: string;
+  /** Plan d'entretien concerné (vidange / entretien). */
+  maintenanceId?: number;
+  statutEcheance?: StatutEcheance;
 }
 
 export interface AlertesResponse {
@@ -85,6 +104,8 @@ export interface ReparationPrefill {
   type?: string;
   kilometrage?: number | string;
   description?: string;
+  /** Plan d'entretien précis que la réparation réalise. */
+  maintenancePlanifieeId?: number;
 }
 
 /* --------------------------------------------------------------------------
@@ -112,6 +133,8 @@ export const SOURCES_PAIEMENT: Record<string, string> = {
 
 export const ALERTE_TYPES: Record<AlerteType, string> = {
   vidange: "Vidange",
+  entretien: "Entretien",
+  cnib: "CNIB",
   assurance: "Assurance",
   visite: "Visite technique",
 };

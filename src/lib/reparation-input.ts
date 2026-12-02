@@ -64,3 +64,11 @@ export function impactsReparation(
     carte: calculImpactCarteCarburant(mainOeuvreCout, mainOeuvreSource, pieces),
   };
 }
+
+/**
+ * Entretien planifié réalisé par cette réparation (bouton « Marquer réalisée »
+ * du plan d'entretien). Facultatif : à défaut, le plan actif du même type est clôturé.
+ */
+export function lireMaintenancePlanifieeId(body: Record<string, unknown>): number | null {
+  return optId(body.maintenancePlanifieeId, "Entretien planifié");
+}

@@ -1,24 +1,26 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { Fuel, Plus, RefreshCw } from "lucide-react";
 import { Button, EmptyState, PageHeader, Tabs } from "@/components/ui";
 import { useCanEdit } from "@/hooks/useRole";
 import { fetcher } from "@/lib/fetcher";
 import { nomComplet } from "@/lib/labels";
-import { bornesPeriode, buildBudgets, buildRows, dansPeriode, prixReference } from "./compute";
-import { BudgetsTab } from "./BudgetsTab";
+import { bornesPeriode, buildRows, dansPeriode, prixReference } from "./compute";
+import { CamionsTab } from "./CamionsTab";
 import { CarburantStats } from "./CarburantStats";
+import { CartesTab, CLE_CARTES } from "./CartesTab";
 import { ControlesTab } from "./ControlesTab";
 import { DossierDrawer } from "./DossierDrawer";
 import { DossiersTab, type DossierFilters } from "./DossiersTab";
+import { JournalCamionDrawer } from "./JournalCamionDrawer";
 import { MouvementModal } from "./MouvementModal";
 import { RecuModal } from "./RecuModal";
 import { TicketModal } from "./TicketModal";
-import type { CamionFlotte, DossierCarburant, DossierRow, Parametres } from "./types";
+import type { AnalyseResponse, CamionFlotte, ControlesResponse, DossierCarburant, DossierRow, MouvementCarburant, Parametres } from "./types";
 
-type Onglet = "dossiers" | "camions" | "controles";
+type Onglet = "dossiers" | "camions" | "controles" | "cartes";
 
 const normaliser = (s: string) =>
   s
@@ -28,16 +30,20 @@ const normaliser = (s: string) =>
 
 export function CarburantView() {
   const canEdit = useCanEdit();
+  const { mutate: mutateGlobal } = useSWRConfig();
   const [onglet, setOnglet] = useState<Onglet>("dossiers");
   const [filters, setFilters] = useState<DossierFilters>({ search: "", camionId: "", periode: "tout", statut: "tous" });
   const [openId, setOpenId] = useState<number | null>(null);
-  const [mouvementFor, setMouvementFor] = useState<{ dossierId?: number } | null>(null);
-  const [ticketOpen, setTicketOpen] = useState(false);
+  const [journalId, setJournalId] = useState<number | null>(null);
+  const [mouvementFor, setMouvementFor] = useState<{ dossierId?: number; mouvement?: MouvementCarburant } | null>(null);
+  const [ticketFor, setTicketFor] = useState<{ camionId?: number } | null>(null);
   const [recuFor, setRecuFor] = useState<{ dossierId: number; mouvementId: number } | null>(null);
 
   const dossiersQ = useSWR<DossierCarburant[]>("/api/carburant", fetcher);
   const camionsQ = useSWR<CamionFlotte[]>("/api/camions", fetcher);
   const parametresQ = useSWR<Parametres>("/api/parametres", fetcher);
+  const controlesQ = useSWR<ControlesResponse>("/api/carburant/controles", fetcher);
+  const analyseQ = useSWR<AnalyseResponse>("/api/carburant/analyse", fetcher);
 
   const dossiers = useMemo(() => (Array.isArray(dossiersQ.data) ? dossiersQ.data : []), [dossiersQ.data]);
   const camions = useMemo(
@@ -47,7 +53,7 @@ export function CarburantView() {
   const parametres = parametresQ.data && typeof parametresQ.data === "object" ? parametresQ.data : undefined;
   const loading = dossiersQ.isLoading;
 
-  const allRows = useMemo(() => buildRows(dossiers, camions, parametres), [dossiers, camions, parametres]);
+  const allRows = useMemo(() => buildRows(dossiers, controlesQ.data?.anomalies), [dossiers, controlesQ.data]);
 
   const periodRows = useMemo(() => {
     const bornes = bornesPeriode(filters.periode);
@@ -73,35 +79,39 @@ export function CarburantView() {
       case "CLOTURE":
         return baseRows.filter((r) => r.dossier.statut !== "EN_COURS");
       case "a_controler":
-        return baseRows.filter((r) => r.anomalies.length > 0);
+        return baseRows.filter((r) => r.anomalies.some((a) => a.gravite !== "info"));
       default:
         return baseRows;
     }
   }, [baseRows, filters.statut]);
 
-  const budgets = useMemo(() => buildBudgets(camions, allRows), [camions, allRows]);
-  const nbAnomalies = periodRows.reduce((s, r) => s + r.anomalies.length, 0);
+  const analyseCamions = useMemo(() => analyseQ.data?.camions ?? [], [analyseQ.data]);
+  const nbCritiques = controlesQ.data?.resume.critique ?? 0;
   const sansPrixReference = !!parametres && prixReference("Diesel", parametres) === null && prixReference("Super 91", parametres) === null;
 
   const openRow = openId !== null ? (allRows.find((r) => r.dossier.id === openId) ?? null) : null;
   const recuRow = recuFor ? allRows.find((r) => r.dossier.id === recuFor.dossierId) : undefined;
   const recuMouvement = recuRow?.dossier.mouvements.find((m) => m.id === recuFor?.mouvementId);
+  const journalCamion = journalId !== null ? camions.find((c) => c.id === journalId) : undefined;
 
+  // Après une saisie : dossiers, compteurs, budgets, contrôles, journaux et cartes.
   const rafraichir = async () => {
-    await Promise.all([dossiersQ.mutate(), camionsQ.mutate()]);
+    await Promise.all([
+      dossiersQ.mutate(),
+      camionsQ.mutate(),
+      mutateGlobal((key) => typeof key === "string" && (key.startsWith("/api/carburant/") || key === CLE_CARTES || key.startsWith("/api/cartes-carburant"))),
+    ]);
   };
-
-  const ouvrir = (row: DossierRow) => setOpenId(row.dossier.id);
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="Carburant"
-        description="Prévisions, dépenses et justificatifs par voyage, budget annuel par camion."
+        description="Pleins, consommation réelle, contrôles anti-fraude et cartes carburant."
         actions={
           canEdit && (
             <>
-              <Button type="button" variant="secondary" icon={<Fuel />} onClick={() => setTicketOpen(true)}>
+              <Button type="button" variant="secondary" icon={<Fuel />} onClick={() => setTicketFor({})}>
                 Plein hors voyage
               </Button>
               <Button type="button" icon={<Plus />} onClick={() => setMouvementFor({})} disabled={dossiers.length === 0}>
@@ -126,9 +136,8 @@ export function CarburantView() {
         <>
           <CarburantStats
             dossiers={dossiers}
-            allRows={allRows}
-            periodRows={periodRows}
-            periode={filters.periode}
+            analyse={analyseQ.data}
+            anomalies={controlesQ.data?.anomalies}
             loading={loading}
             onShowControles={() => setOnglet("controles")}
           />
@@ -140,7 +149,8 @@ export function CarburantView() {
               tabs={[
                 { value: "dossiers", label: "Dossiers", count: filteredRows.length },
                 { value: "camions", label: "Par camion", count: camions.length },
-                { value: "controles", label: "Contrôles", count: nbAnomalies },
+                { value: "controles", label: "Contrôles", count: nbCritiques || undefined },
+                { value: "cartes", label: "Cartes" },
               ]}
             />
 
@@ -151,25 +161,27 @@ export function CarburantView() {
                 camions={camions}
                 filters={filters}
                 onFiltersChange={setFilters}
-                onOpen={ouvrir}
+                onOpen={(row: DossierRow) => setOpenId(row.dossier.id)}
                 loading={loading}
               />
             )}
             {onglet === "camions" && (
-              <BudgetsTab
-                rows={budgets}
-                loading={camionsQ.isLoading || loading}
-                onSelectCamion={(id) => {
-                  setFilters((f) => ({ ...f, camionId: String(id), statut: "tous" }));
-                  setOnglet("dossiers");
-                }}
-              />
+              <CamionsTab rows={analyseCamions} seuils={analyseQ.data?.seuils} loading={analyseQ.isLoading} onSelectCamion={setJournalId} />
             )}
-            {onglet === "controles" && (
-              <ControlesTab rows={periodRows} loading={loading} onOpen={ouvrir} sansPrixReference={sansPrixReference} />
-            )}
+            {onglet === "controles" && <ControlesTab camions={camions} onOpen={setOpenId} sansPrixReference={sansPrixReference} />}
+            {onglet === "cartes" && <CartesTab canEdit={canEdit} />}
           </div>
         </>
+      )}
+
+      {journalCamion && openId === null && !ticketFor && (
+        <JournalCamionDrawer
+          camion={journalCamion}
+          canEdit={canEdit}
+          onClose={() => setJournalId(null)}
+          onOpenDossier={setOpenId}
+          onAddPlein={(camionId) => setTicketFor({ camionId })}
+        />
       )}
 
       {openRow && !mouvementFor && !recuFor && (
@@ -178,7 +190,9 @@ export function CarburantView() {
           canEdit={canEdit}
           onClose={() => setOpenId(null)}
           onAddMouvement={(dossierId) => setMouvementFor({ dossierId })}
+          onEditMouvement={(mouvement) => setMouvementFor({ dossierId: mouvement.carburantId, mouvement })}
           onAddRecu={(row, mouvement) => setRecuFor({ dossierId: row.dossier.id, mouvementId: mouvement.id })}
+          onChanged={() => void rafraichir()}
         />
       )}
 
@@ -188,19 +202,21 @@ export function CarburantView() {
           camions={camions}
           parametres={parametres}
           dossierId={mouvementFor.dossierId}
+          mouvement={mouvementFor.mouvement}
           onClose={() => setMouvementFor(null)}
           onSaved={() => void rafraichir()}
         />
       )}
 
-      {ticketOpen && (
+      {ticketFor && (
         <TicketModal
           camions={camions}
           parametres={parametres}
-          onClose={() => setTicketOpen(false)}
+          camionId={ticketFor.camionId}
+          onClose={() => setTicketFor(null)}
           onSaved={(id) => {
             void rafraichir();
-            setOpenId(id);
+            if (!ticketFor.camionId) setOpenId(id);
           }}
         />
       )}
@@ -211,7 +227,7 @@ export function CarburantView() {
           reference={recuRow.reference}
           mouvement={recuMouvement}
           onClose={() => setRecuFor(null)}
-          onSaved={() => void dossiersQ.mutate()}
+          onSaved={() => void rafraichir()}
         />
       )}
     </div>

@@ -52,7 +52,7 @@ export function DossiersTab({ rows, baseRows, camions, filters, onFiltersChange,
       tous: baseRows.length,
       EN_COURS: baseRows.filter((r) => r.dossier.statut === "EN_COURS").length,
       CLOTURE: baseRows.filter((r) => r.dossier.statut !== "EN_COURS").length,
-      a_controler: baseRows.filter((r) => r.anomalies.length > 0).length,
+      a_controler: baseRows.filter((r) => r.anomalies.some((a) => a.gravite !== "info")).length,
     }),
     [baseRows]
   );
@@ -199,14 +199,16 @@ export function DossiersTab({ rows, baseRows, camions, filters, onFiltersChange,
       key: "controle",
       header: "Contrôle",
       align: "right",
-      render: (r) =>
-        r.anomalies.length === 0 ? (
+      render: (r) => {
+        const points = r.anomalies.filter((a) => a.gravite !== "info");
+        return points.length === 0 ? (
           <span className="text-xs text-slate-400">—</span>
         ) : (
-          <Badge tone={r.anomalies.some((a) => a.gravite === "danger") ? "danger" : "warning"}>
-            {r.anomalies.length} point{r.anomalies.length > 1 ? "s" : ""}
+          <Badge tone={points.some((a) => a.gravite === "critique") ? "danger" : "warning"}>
+            {points.length} point{points.length > 1 ? "s" : ""}
           </Badge>
-        ),
+        );
+      },
     },
   ];
 

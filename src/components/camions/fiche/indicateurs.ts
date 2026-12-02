@@ -12,16 +12,28 @@ export interface IndicateursCamion {
   coutParKm: number | null;
   /** L/100 km sur les voyages clôturés où les litres sont connus. */
   consommation: number | null;
+  /** D'où vient la consommation affichée. */
+  sourceConsommation: "pleins" | "voyages" | null;
+  /** Nombre de segments plein complet → plein complet utilisés. */
+  segments: number;
   litresConsommes: number;
 }
 
 /** Statuts de réparation dont le coût est effectivement engagé. */
 const REPARATION_ENGAGEE = new Set(["terminee", "en_cours"]);
 
+/** Résultat de /api/carburant/analyse pour le camion (méthode plein complet → plein complet). */
+export interface AnalyseCarburantCamion {
+  consommation: number | null;
+  distance: number;
+  nbSegments: number;
+}
+
 export function calculerIndicateurs(
   voyages: Voyage[],
   carburants: DossierCarburant[],
-  reparations: Reparation[]
+  reparations: Reparation[],
+  analyse?: AnalyseCarburantCamion | null
 ): IndicateursCamion {
   let kmParcourus = 0;
   let litres = 0;
@@ -49,16 +61,24 @@ export function calculerIndicateurs(
     .reduce((s, r) => s + (r.cout || 0), 0);
   const coutTotal = coutCarburant + coutReparations + fraisRoute;
 
+  // Même règle que l'écran Carburant : la consommation vient des pleins
+  // (plein complet → plein complet) ; les voyages ne servent que de repli.
+  // La distance retenue est la plus complète des deux sources.
+  const distanceConnue = Math.max(kmParcourus, analyse?.distance ?? 0);
+  const consoPleins = analyse && analyse.nbSegments > 0 ? analyse.consommation : null;
+
   return {
     nbVoyages: voyages.filter((v) => v.statut !== "ANNULE").length,
     nbVoyagesEnCours,
-    kmParcourus,
+    kmParcourus: distanceConnue,
     coutCarburant,
     coutReparations,
     fraisRoute,
     coutTotal,
-    coutParKm: kmParcourus > 0 ? coutTotal / kmParcourus : null,
-    consommation: kmAvecLitres > 0 ? (litres / kmAvecLitres) * 100 : null,
+    coutParKm: distanceConnue > 0 ? coutTotal / distanceConnue : null,
+    consommation: consoPleins ?? (kmAvecLitres > 0 ? (litres / kmAvecLitres) * 100 : null),
+    sourceConsommation: consoPleins !== null ? "pleins" : kmAvecLitres > 0 ? "voyages" : null,
+    segments: analyse?.nbSegments ?? 0,
     litresConsommes: litres,
   };
 }

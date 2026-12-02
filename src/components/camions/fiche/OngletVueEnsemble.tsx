@@ -1,18 +1,22 @@
 "use client";
 
-import { Card, CardHeader, DetailList, Progress, Skeleton, SummaryRow } from "@/components/ui";
+import { History } from "lucide-react";
+import { Button, Card, CardHeader, DetailList, Progress, Skeleton, SummaryRow } from "@/components/ui";
 import { cn } from "@/lib/utils";
 import { date, dateCourte, fcfa, fcfaCompact, km, litres, nombre, pourcent } from "@/lib/format";
 import { nomComplet } from "@/lib/labels";
 import { toneText } from "../cells";
 import type { CamionDetail } from "../types";
-import { budgetPourcent, vidangeInfo } from "../utils";
+import { budgetPourcent, libelleVidange, valeurRenseignee, vidangeInfo } from "../utils";
+import { estPlanActif } from "@/lib/maintenance";
 import type { IndicateursCamion } from "./indicateurs";
 
 interface Props {
   camion: CamionDetail;
   indicateurs: IndicateursCamion;
   chargement: boolean;
+  /** Ouvre la saisie de la dernière vidange (droits d'écriture). */
+  onSaisirVidange?: () => void;
 }
 
 function Indicateur({
@@ -51,11 +55,14 @@ function Periode({ debut, fin }: { debut: string | null; fin: string | null }) {
   );
 }
 
-export function OngletVueEnsemble({ camion, indicateurs: ind, chargement }: Props) {
+export function OngletVueEnsemble({ camion, indicateurs: ind, chargement, onSaisirVidange }: Props) {
   const vidange = vidangeInfo(camion);
   const pct = budgetPourcent(camion.budgetConsomme, camion.dotationAnnuelle);
   const restant = camion.dotationAnnuelle ? camion.dotationAnnuelle - (camion.budgetConsomme || 0) : null;
   const apprentis = camion.chauffeur?.apprentis ?? [];
+  const plan = camion.planVidange ?? null;
+  const autresPlans = (camion.maintenancesPlanifiees ?? []).filter((m) => estPlanActif(m.statut) && m.id !== plan?.id);
+  const autresEnRetard = autresPlans.filter((m) => m.echeance?.statut === "en_retard").length;
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -66,7 +73,7 @@ export function OngletVueEnsemble({ camion, indicateurs: ind, chargement }: Prop
             <Indicateur
               label="Distance parcourue"
               valeur={km(ind.kmParcourus)}
-              detail="voyages clôturés"
+              detail="voyages et pleins relevés"
               chargement={chargement}
             />
             <Indicateur
@@ -78,7 +85,13 @@ export function OngletVueEnsemble({ camion, indicateurs: ind, chargement }: Prop
             <Indicateur
               label="Consommation moyenne"
               valeur={ind.consommation !== null ? `${nombre(ind.consommation, 1)} L/100 km` : "—"}
-              detail={ind.litresConsommes ? `${litres(ind.litresConsommes)} relevés` : "litres non relevés"}
+              detail={
+                ind.sourceConsommation === "pleins"
+                  ? `sur ${ind.segments} segment${ind.segments > 1 ? "s" : ""} plein à plein`
+                  : ind.sourceConsommation === "voyages"
+                    ? `${litres(ind.litresConsommes)} sur les voyages`
+                    : "au moins deux pleins complets relevés nécessaires"
+              }
               chargement={chargement}
             />
             <Indicateur
@@ -111,8 +124,8 @@ export function OngletVueEnsemble({ camion, indicateurs: ind, chargement }: Prop
             <DetailList
               columns={3}
               items={[
-                { label: "Marque", value: camion.marque },
-                { label: "Modèle", value: camion.modele },
+                { label: "Marque", value: valeurRenseignee(camion.marque) },
+                { label: "Modèle", value: valeurRenseignee(camion.modele) },
                 { label: "Année", value: camion.annee },
                 { label: "Numéro de châssis", value: camion.numeroChassis && <span className="font-mono text-[13px]">{camion.numeroChassis}</span> },
                 { label: "Couleur", value: camion.couleur },
@@ -206,18 +219,62 @@ export function OngletVueEnsemble({ camion, indicateurs: ind, chargement }: Prop
         </Card>
 
         <Card>
-          <CardHeader title="Entretien" />
+          <CardHeader title="Entretien" description="Selon le plan d'entretien du camion" />
           <div className="p-4 sm:p-5">
-            <SummaryRow
-              label="Fréquence de vidange"
-              value={camion.frequenceVidange ? km(camion.frequenceVidange) : "Non définie"}
-            />
-            <SummaryRow label="Dernière vidange" value={`à ${km(camion.dernierKilometrageVidange)}`} />
-            <SummaryRow label="Prochaine vidange" value={vidange.prochaineKm !== null ? `à ${km(vidange.prochaineKm)}` : "—"} />
-            {vidange.resteKm !== null && (
-              <p className={cn("mt-2 text-sm font-medium", toneText[vidange.tone])}>
-                {vidange.resteKm < 0 ? `Vidange dépassée de ${km(-vidange.resteKm)}` : `Encore ${km(vidange.resteKm)} avant la vidange`}
+            {!plan ? (
+              <p className="text-sm text-slate-500 dark:text-slate-400">
+                Aucun plan de vidange. Indiquez l&apos;intervalle dans la fiche (Modifier) pour être alerté avant l&apos;échéance.
               </p>
+            ) : (
+              <>
+                <SummaryRow label="Vidange" value={vidange.intervalle ? `Tous les ${vidange.intervalle}` : "Ponctuelle"} />
+                <SummaryRow
+                  label="Dernière vidange"
+                  value={
+                    plan.echeance.jamaisRealise
+                      ? "Non renseignée"
+                      : [plan.kilometrageDernier > 0 ? `à ${km(plan.kilometrageDernier)}` : null, plan.derniereDate ? `le ${dateCourte(plan.derniereDate)}` : null]
+                          .filter(Boolean)
+                          .join(", ")
+                  }
+                />
+                {vidange.statut !== "a_renseigner" && (
+                  <SummaryRow
+                    label="Prochaine vidange"
+                    value={
+                      [vidange.prochaineKm !== null ? `à ${km(vidange.prochaineKm)}` : null, vidange.dateLimite ? `le ${dateCourte(vidange.dateLimite)}` : null]
+                        .filter(Boolean)
+                        .join(" ou ") || "—"
+                    }
+                  />
+                )}
+                {vidange.statut === "a_renseigner" ? (
+                  <div className="mt-3 space-y-2">
+                    <p className={cn("text-sm font-medium", toneText.warning)}>Dernière vidange à renseigner</p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Le compteur dépasse déjà un intervalle : saisissez la dernière vidange connue pour calculer l&apos;échéance.
+                    </p>
+                    {onSaisirVidange && (
+                      <Button type="button" variant="secondary" size="sm" icon={<History />} onClick={onSaisirVidange}>
+                        Saisir la dernière vidange
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <p className={cn("mt-2 text-sm font-medium", toneText[vidange.tone])}>
+                    Vidange {libelleVidange(vidange)}
+                  </p>
+                )}
+              </>
+            )}
+            {autresPlans.length > 0 && (
+              <div className="mt-3 border-t border-slate-100 pt-3 dark:border-slate-800">
+                <SummaryRow
+                  label="Autres entretiens planifiés"
+                  value={`${autresPlans.length}${autresEnRetard ? ` dont ${autresEnRetard} en retard` : ""}`}
+                  tone={autresEnRetard ? "danger" : undefined}
+                />
+              </div>
             )}
           </div>
         </Card>

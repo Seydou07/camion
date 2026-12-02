@@ -218,17 +218,11 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
     document.title = pageTitle ? `${pageTitle} · ${brand.name}` : `${brand.name} · ${brand.product}`;
   }, [pageTitle]);
 
-  if (status === "loading") {
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-[#f6f7f9] dark:bg-[#0b0f14]">
-        <div className="size-6 animate-spin rounded-full border-2 border-slate-300 border-t-brand-700" aria-label="Chargement" />
-      </div>
-    );
-  }
+  // La structure s'affiche sans attendre la vérification de session : les pages
+  // chargent leurs données en parallèle (cookie de session déjà présent).
+  if (status === "unauthenticated") return null;
 
-  if (!session) return null;
-
-  const userName = session.user?.name || session.user?.email || "Utilisateur";
+  const userName = session?.user?.name || session?.user?.email || (status === "loading" ? "…" : "Utilisateur");
 
   const sidebarContent = (
     <>
@@ -238,7 +232,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         </Link>
       </div>
       <Sidebar role={role} onNavigate={() => setMobileOpen(false)} />
-      <UserMenu name={userName} email={session.user?.email} role={role} />
+      <UserMenu name={userName} email={session?.user?.email} role={role} />
     </>
   );
 

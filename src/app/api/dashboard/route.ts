@@ -42,17 +42,21 @@
  *       documentType?: string
  *     }>                                    // triés par date croissante (expirés d'abord)
  *   },
+ *   signalements: { ouverts, critiques, items: Array<{ id, titre, gravite, statut, dateSignalement, camion: { id, immatriculation } }> },
  *   maintenance: {
  *     total: number,
  *     enRetard: number,
  *     items: Array<{
- *       id: number | null,                  // null pour une vidange calculée (fréquence camion)
- *       source: "planifiee" | "vidange_camion",
+ *       id: number,                         // plan d'entretien (source unique, vidanges comprises)
+ *       source: "planifiee",
+ *       statutEcheance: "en_retard" | "bientot",
  *       camionId: number, immatriculation: string, type: string, statut: string,
  *       kilometrageActuel: number, kilometrageCible: number, kmRestants: number,
  *       dateLimite: string | null, joursRestants: number | null,
  *       motif: "km" | "date" | "km_et_date"
- *     }>
+ *     }>,
+ *     aRenseigner: number,                  // plans périodiques dont la dernière réalisation est à saisir
+ *     aRenseignerItems: Array<{ id, camionId, immatriculation, type }>
  *   },
  *   budget: {
  *     annee: number,
@@ -70,6 +74,7 @@ import { prisma } from "@/lib/prisma";
 import { handleApiError, requireAuth } from "@/lib/api";
 import { calculerAlerteBudget } from "@/lib/budget";
 import { MOUVEMENTS_REELS, getBudgetsConsommesFlotte } from "@/lib/budget-server";
+import { ORDRE_ECHEANCE, STATUTS_ACTIFS, calculerEcheance, seuilsDepuisParametre, type StatutEcheance } from "@/lib/maintenance";
 
 export const dynamic = "force-dynamic";
 
@@ -89,8 +94,9 @@ type Echeance = {
 };
 
 type MaintenanceDue = {
-  id: number | null;
-  source: "planifiee" | "vidange_camion";
+  id: number;
+  source: "planifiee";
+  statutEcheance: StatutEcheance;
   camionId: number;
   immatriculation: string;
   type: string;
@@ -136,8 +142,6 @@ export async function GET() {
           immatriculation: true,
           statut: true,
           kilometrageActuel: true,
-          dernierKilometrageVidange: true,
-          frequenceVidange: true,
           dotationAnnuelle: true,
           echeanceAssurance: true,
           prochaineVisite: true,
@@ -188,20 +192,23 @@ export async function GET() {
         select: { id: true, nom: true, type: true, entiteType: true, entiteId: true, dateExpiration: true },
       }),
       prisma.maintenancePlanifiee.findMany({
-        where: { statut: { in: ["planifie", "en_retard"] } },
+        where: { statut: { in: [...STATUTS_ACTIFS] } },
         select: {
           id: true,
           camionId: true,
           type: true,
           statut: true,
           kilometrageCible: true,
+          kilometrageDernier: true,
           frequenceKilometrage: true,
+          frequenceJours: true,
+          derniereDate: true,
           dateLimite: true,
         },
       }),
       getBudgetsConsommesFlotte(annee),
       prisma.parametreGlobal.findMany({
-        where: { cle: { in: ["budget_annuel_global", "alerts_vidange_km"] } },
+        where: { cle: { in: ["budget_annuel_global", "alerts_vidange_seuil_pct"] } },
       }),
     ]);
 
@@ -271,58 +278,41 @@ export async function GET() {
     }
     echeances.sort((a, b) => a.date.localeCompare(b.date));
 
-    // --- Maintenance due (kilométrage ou date) ---
+    // --- Maintenance due : plan d'entretien uniquement (vidanges comprises) ---
+    // Statut calculé par calculerEcheance (même règle que /api/alertes et la fiche camion).
+    const seuils = seuilsDepuisParametre(param.get("alerts_vidange_seuil_pct"));
     const maint: MaintenanceDue[] = [];
+    const aRenseigner: { id: number; camionId: number; immatriculation: string; type: string }[] = [];
     for (const m of maintenances) {
       const c = camionsParId.get(m.camionId);
-      if (!c) continue;
-      const kmRestants = m.kilometrageCible - c.kilometrageActuel;
-      const seuilKm = Math.max(500, Math.round((m.frequenceKilometrage || 0) * 0.1));
-      const parKm = m.statut === "en_retard" || kmRestants <= seuilKm;
-      const jr = m.dateLimite ? jours(m.dateLimite) : null;
-      const parDate = jr !== null && jr <= SEUIL_JOURS;
-      if (!parKm && !parDate) continue;
+      if (!c || c.statut === "hors_service") continue;
+      const e = calculerEcheance(m, c.kilometrageActuel, seuils, now);
+      if (e.statut === "a_renseigner") {
+        aRenseigner.push({ id: m.id, camionId: c.id, immatriculation: c.immatriculation, type: m.type });
+        continue;
+      }
+      if (e.statut !== "en_retard" && e.statut !== "bientot") continue;
       maint.push({
         id: m.id,
         source: "planifiee",
+        statutEcheance: e.statut,
         camionId: c.id,
         immatriculation: c.immatriculation,
         type: m.type,
-        statut: kmRestants <= 0 || (jr !== null && jr < 0) ? "en_retard" : m.statut,
+        statut: e.statut === "en_retard" ? "en_retard" : "planifie",
         kilometrageActuel: c.kilometrageActuel,
-        kilometrageCible: m.kilometrageCible,
-        kmRestants,
-        dateLimite: m.dateLimite ? m.dateLimite.toISOString() : null,
-        joursRestants: jr,
-        motif: parKm && parDate ? "km_et_date" : parKm ? "km" : "date",
+        // Plan à la date seulement : pas d'échéance kilométrique (affiché comme compteur atteint).
+        kilometrageCible: e.kilometrageCible ?? c.kilometrageActuel,
+        kmRestants: e.kmRestants ?? 0,
+        dateLimite: e.dateLimite,
+        joursRestants: e.joursRestants,
+        motif: e.motif ?? "km",
       });
     }
-    // Vidanges calculées depuis la fréquence du camion (même règle que /api/alertes),
-    // uniquement si aucune vidange planifiée n'est déjà listée pour ce camion.
-    const vidangeDefaut = parseInt(param.get("alerts_vidange_km") || "", 10) || 1000;
-    for (const c of camions) {
-      if (c.statut === "hors_service") continue;
-      if (maint.some((m) => m.camionId === c.id && m.type === "vidange")) continue;
-      const intervalle = c.frequenceVidange || vidangeDefaut;
-      const cible = c.dernierKilometrageVidange + intervalle;
-      const kmRestants = cible - c.kilometrageActuel;
-      if (kmRestants > Math.ceil(intervalle * 0.1)) continue;
-      maint.push({
-        id: null,
-        source: "vidange_camion",
-        camionId: c.id,
-        immatriculation: c.immatriculation,
-        type: "vidange",
-        statut: kmRestants <= 0 ? "en_retard" : "planifie",
-        kilometrageActuel: c.kilometrageActuel,
-        kilometrageCible: cible,
-        kmRestants,
-        dateLimite: null,
-        joursRestants: null,
-        motif: "km",
-      });
-    }
-    maint.sort((a, b) => a.kmRestants - b.kmRestants);
+    maint.sort(
+      (a, b) =>
+        ORDRE_ECHEANCE[a.statutEcheance] - ORDRE_ECHEANCE[b.statutEcheance] || a.kmRestants - b.kmRestants
+    );
 
     // --- Budget par camion (année civile) ---
     const parCamion = camions.map((c) => {
@@ -342,9 +332,33 @@ export async function GET() {
     const consommeTotal = parCamion.reduce((s, c) => s + c.consomme, 0);
     const budgetGlobal = Number(param.get("budget_annuel_global")) || 0;
 
+    // Défauts ouverts (chaîne contrôle → signalement → réparation).
+    const ORDRE_GRAVITE: Record<string, number> = { critique: 0, majeure: 1, mineure: 2 };
+    const signalementsOuverts = await prisma.signalement.findMany({
+      where: { statut: { in: ["ouvert", "en_cours"] } },
+      select: {
+        id: true,
+        titre: true,
+        gravite: true,
+        statut: true,
+        dateSignalement: true,
+        camion: { select: { id: true, immatriculation: true } },
+      },
+      orderBy: { dateSignalement: "desc" },
+      take: 200,
+    });
+    signalementsOuverts.sort(
+      (x, y) => (ORDRE_GRAVITE[x.gravite] ?? 3) - (ORDRE_GRAVITE[y.gravite] ?? 3)
+    );
+
     return NextResponse.json(
       {
         genereLe: now.toISOString(),
+        signalements: {
+          ouverts: signalementsOuverts.length,
+          critiques: signalementsOuverts.filter((x) => x.gravite === "critique").length,
+          items: signalementsOuverts.slice(0, 8),
+        },
         periode: {
           debutMois: debutMois.toISOString(),
           debutMoisSuivant: debutMoisSuivant.toISOString(),
@@ -378,6 +392,8 @@ export async function GET() {
           total: maint.length,
           enRetard: maint.filter((m) => m.statut === "en_retard").length,
           items: maint,
+          aRenseigner: aRenseigner.length,
+          aRenseignerItems: aRenseigner,
         },
         budget: {
           annee,

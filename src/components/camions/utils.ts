@@ -2,7 +2,8 @@
  * Calculs métier du module Camions (échéances, vidange, statut, export).
  * Fonctions pures, sans dépendance à React.
  */
-import { date as fmtDate, joursRestants, toneEcheance } from "@/lib/format";
+import { date as fmtDate, joursRestants, nombre, toneEcheance } from "@/lib/format";
+import type { StatutEcheance } from "@/lib/maintenance";
 import { CAMION_STATUTS, REPARATION_STATUTS, nomComplet, statusOf, type StatusInfo } from "@/lib/labels";
 import type { CamionBase, CamionStatut, CamionStatutAffiche, CamionListItem } from "./types";
 
@@ -42,27 +43,83 @@ export function libelleStatut(statut: string): string {
 }
 
 /* --------------------------------------------------------------------------
-   Vidange
+   Valeurs de remplissage
+   -------------------------------------------------------------------------- */
+const VALEURS_VIDES = new Set(["non specifie", "non specifiee", "non renseigne", "non renseignee", "inconnu", "n/a", "na", "-", "—", "?"]);
+
+/** « Non spécifié » et assimilés sont des valeurs de remplissage : traitées comme vides. */
+export function valeurRenseignee(value: string | null | undefined): string | null {
+  const v = (value ?? "").trim();
+  if (!v) return null;
+  const cle = v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  return VALEURS_VIDES.has(cle) ? null : v;
+}
+
+/** « Mercedes Actros » sans les valeurs de remplissage ; chaîne vide si rien. */
+export function marqueModele(c: Pick<CamionBase, "marque" | "modele">): string {
+  return [valeurRenseignee(c.marque), valeurRenseignee(c.modele)].filter(Boolean).join(" ");
+}
+
+/* --------------------------------------------------------------------------
+   Vidange : lue dans le plan d'entretien (source unique)
    -------------------------------------------------------------------------- */
 export interface VidangeInfo {
+  statut: StatutEcheance | "non_planifiee";
   /** Kilométrage auquel la prochaine vidange est due. */
   prochaineKm: number | null;
   /** Kilomètres restants (négatif si dépassée). */
   resteKm: number | null;
+  dateLimite: string | null;
+  joursRestants: number | null;
+  intervalle: string | null;
   tone: "danger" | "warning" | "neutral";
 }
 
-export const SEUIL_VIDANGE_KM = 1000;
-
-export function vidangeInfo(camion: Pick<CamionBase, "frequenceVidange" | "dernierKilometrageVidange" | "kilometrageActuel">): VidangeInfo {
-  if (!camion.frequenceVidange) return { prochaineKm: null, resteKm: null, tone: "neutral" };
-  const prochaineKm = (camion.dernierKilometrageVidange || 0) + camion.frequenceVidange;
-  const resteKm = prochaineKm - (camion.kilometrageActuel || 0);
+export function vidangeInfo(camion: Pick<CamionBase, "planVidange">): VidangeInfo {
+  const p = camion.planVidange;
+  if (!p) {
+    return { statut: "non_planifiee", prochaineKm: null, resteKm: null, dateLimite: null, joursRestants: null, intervalle: null, tone: "neutral" };
+  }
+  const e = p.echeance;
+  const intervalle = [p.frequenceKilometrage ? `${nombre(p.frequenceKilometrage)} km` : null, p.frequenceJours ? `${nombre(p.frequenceJours)} jours` : null]
+    .filter(Boolean)
+    .join(" ou ");
   return {
-    prochaineKm,
-    resteKm,
-    tone: resteKm < 0 ? "danger" : resteKm < SEUIL_VIDANGE_KM ? "warning" : "neutral",
+    statut: e.statut,
+    prochaineKm: e.statut === "a_renseigner" ? null : e.kilometrageCible,
+    resteKm: e.kmRestants,
+    dateLimite: e.dateLimite,
+    joursRestants: e.joursRestants,
+    intervalle: intervalle || null,
+    tone: e.statut === "en_retard" ? "danger" : e.statut === "bientot" || e.statut === "a_renseigner" ? "warning" : "neutral",
   };
+}
+
+/** Texte court de l'état de la vidange (cellules, bandeau, CSV). */
+export function libelleVidange(v: VidangeInfo): string {
+  switch (v.statut) {
+    case "non_planifiee":
+      return "Non planifiée";
+    case "a_renseigner":
+      return "Dernière vidange à renseigner";
+    default: {
+      const kmTxt =
+        v.resteKm === null ? null : v.resteKm <= 0 ? `dépassée de ${nombre(-v.resteKm)} km` : `dans ${nombre(v.resteKm)} km`;
+      const jTxt =
+        v.joursRestants === null
+          ? null
+          : v.joursRestants < 0
+            ? `dépassée de ${nombre(-v.joursRestants)} j`
+            : v.joursRestants === 0
+              ? "aujourd'hui"
+              : `dans ${nombre(v.joursRestants)} j`;
+      const parties =
+        v.statut === "en_retard"
+          ? [v.resteKm !== null && v.resteKm <= 0 ? kmTxt : null, v.joursRestants !== null && v.joursRestants < 0 ? jTxt : null]
+          : [kmTxt, jTxt];
+      return parties.filter(Boolean).join(" · ") || "—";
+    }
+  }
 }
 
 /* --------------------------------------------------------------------------
@@ -149,6 +206,7 @@ export function exporterCamionsCsv(camions: CamionListItem[], enVoyage: Set<numb
     "Kilométrage",
     "Prochaine vidange (km)",
     "Km restants avant vidange",
+    "État de la vidange",
     "Fin assurance",
     "Fin visite technique",
     "Expiration carte grise",
@@ -159,14 +217,15 @@ export function exporterCamionsCsv(camions: CamionListItem[], enVoyage: Set<numb
     const v = vidangeInfo(c);
     return [
       c.immatriculation,
-      c.marque,
-      c.modele,
+      valeurRenseignee(c.marque),
+      valeurRenseignee(c.modele),
       c.annee,
       libelleStatut(statutAffiche(c, enVoyage)),
       nomComplet(c.chauffeur),
       c.kilometrageActuel,
       v.prochaineKm,
-      v.resteKm,
+      v.statut === "a_renseigner" ? null : v.resteKm,
+      libelleVidange(v),
       c.echeanceAssurance ? fmtDate(c.echeanceAssurance) : "",
       c.prochaineVisite ? fmtDate(c.prochaineVisite) : "",
       c.dateExpirationCarteGrise ? fmtDate(c.dateExpirationCarteGrise) : "",

@@ -1,14 +1,14 @@
 "use client";
 
 import { useState } from "react";
-import { AlertTriangle, CircleAlert, FileDown, FileText, Paperclip, Plus } from "lucide-react";
-import { Badge, Button, DetailList, Drawer, EmptyState, Section, SummaryRow, useToast } from "@/components/ui";
+import { AlertTriangle, CircleAlert, FileDown, FileText, Info, Paperclip, Pencil, Plus, Trash2 } from "lucide-react";
+import { Badge, Button, ConfirmModal, DetailList, Drawer, EmptyState, Section, SummaryRow, useToast } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { downloadFile } from "@/lib/api-client";
+import { api, downloadFile } from "@/lib/api-client";
 import { dateCourte, dateHeure, fcfa, km, litres, nombre, pourcent } from "@/lib/format";
 import { CARBURANT_STATUTS, nomComplet } from "@/lib/labels";
 import { cn } from "@/lib/utils";
-import { lienSur, prixLitreEffectif, TYPES_REELS } from "./compute";
+import { GRAVITES, LIBELLES_CONTROLE, lienSur, prixLitreEffectif, TYPES_MOUVEMENT, TYPES_REELS } from "./compute";
 import { TypeMouvementBadge } from "./TypeMouvementBadge";
 import type { Anomalie, DossierRow, MouvementCarburant } from "./types";
 
@@ -17,12 +17,17 @@ interface DossierDrawerProps {
   canEdit: boolean;
   onClose: () => void;
   onAddMouvement: (dossierId: number) => void;
+  onEditMouvement: (mouvement: MouvementCarburant) => void;
   onAddRecu: (row: DossierRow, mouvement: MouvementCarburant) => void;
+  /** Appelé après une suppression (rafraîchissement des données). */
+  onChanged: () => void;
 }
 
-export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onAddRecu }: DossierDrawerProps) {
+export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onEditMouvement, onAddRecu, onChanged }: DossierDrawerProps) {
   const toast = useToast();
   const [downloading, setDownloading] = useState(false);
+  const [aSupprimer, setASupprimer] = useState<MouvementCarburant | null>(null);
+  const [suppression, setSuppression] = useState(false);
 
   if (!row) return null;
   const d = row.dossier;
@@ -39,12 +44,28 @@ export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onAddRecu
     }
   };
 
+  const supprimer = async () => {
+    if (!aSupprimer) return;
+    setSuppression(true);
+    try {
+      await api.delete(`/api/carburant/${d.id}/mouvements/${aSupprimer.id}`);
+      toast.success("Mouvement supprimé", aSupprimer.carteCarburantId ? "Le montant a été recrédité sur la carte carburant." : undefined);
+      setASupprimer(null);
+      onChanged();
+    } catch (error) {
+      toast.error("Suppression impossible", error instanceof Error ? error.message : undefined);
+    } finally {
+      setSuppression(false);
+    }
+  };
+
   const anomaliesParMouvement = new Map<number, Anomalie[]>();
   for (const a of row.anomalies) {
-    if (a.mouvementId === undefined) continue;
+    if (a.mouvementId === null) continue;
     anomaliesParMouvement.set(a.mouvementId, [...(anomaliesParMouvement.get(a.mouvementId) ?? []), a]);
   }
-  const anomaliesDossier = row.anomalies.filter((a) => a.mouvementId === undefined || a.type === "prix_litre");
+  // En tête : contrôles du dossier et anomalies graves des pleins (les reçus manquants restent sur chaque ligne).
+  const anomaliesDossier = row.anomalies.filter((a) => a.mouvementId === null || (a.gravite === "critique" && a.code !== "RECU_ABSENT"));
 
   return (
     <Drawer
@@ -64,6 +85,23 @@ export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onAddRecu
               Ajouter un mouvement
             </Button>
           )}
+          <ConfirmModal
+            isOpen={!!aSupprimer}
+            onClose={() => setASupprimer(null)}
+            onConfirm={supprimer}
+            loading={suppression}
+            title="Supprimer ce mouvement ?"
+            confirmLabel="Supprimer le mouvement"
+            message={
+              aSupprimer ? (
+                <>
+                  {TYPES_MOUVEMENT[aSupprimer.typeOperation]?.label ?? "Mouvement"} de {fcfa(aSupprimer.montant)} du {dateHeure(aSupprimer.dateOperation)}
+                  {aSupprimer.litres ? ` (${litres(aSupprimer.litres)})` : ""}. Les reçus joints sont supprimés, les totaux du dossier et le budget du camion
+                  recalculés{aSupprimer.carteCarburantId ? ", et le montant est recrédité sur la carte carburant" : ""}. Cette action est irréversible.
+                </>
+              ) : null
+            }
+          />
         </>
       }
     >
@@ -72,18 +110,26 @@ export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onAddRecu
           <ul className="space-y-2" aria-label="Points de contrôle">
             {anomaliesDossier.map((a) => (
               <li
-                key={a.key}
+                key={a.id}
                 className={cn(
                   "flex gap-3 rounded-lg border px-3 py-2.5 text-[13px]",
-                  a.gravite === "danger"
+                  a.gravite === "critique"
                     ? "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
-                    : "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+                    : a.gravite === "attention"
+                      ? "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300"
+                      : "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-200"
                 )}
               >
-                {a.gravite === "danger" ? <CircleAlert className="mt-0.5 size-4 shrink-0" /> : <AlertTriangle className="mt-0.5 size-4 shrink-0" />}
+                {a.gravite === "critique" ? (
+                  <CircleAlert className="mt-0.5 size-4 shrink-0" />
+                ) : a.gravite === "attention" ? (
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                ) : (
+                  <Info className="mt-0.5 size-4 shrink-0" />
+                )}
                 <div className="min-w-0">
                   <p className="font-medium">{a.titre}</p>
-                  <p className="mt-0.5 opacity-90">{a.detail}</p>
+                  <p className="mt-0.5 opacity-90">{a.message}</p>
                 </div>
               </li>
             ))}
@@ -154,6 +200,8 @@ export function DossierDrawer({ row, canEdit, onClose, onAddMouvement, onAddRecu
                   anomalies={anomaliesParMouvement.get(m.id) ?? []}
                   canEdit={canEdit}
                   onAddRecu={() => onAddRecu(row, m)}
+                  onEdit={() => onEditMouvement(m)}
+                  onDelete={() => setASupprimer(m)}
                 />
               ))}
             </ul>
@@ -169,23 +217,27 @@ function MouvementItem({
   anomalies,
   canEdit,
   onAddRecu,
+  onEdit,
+  onDelete,
 }: {
   mouvement: MouvementCarburant;
   anomalies: Anomalie[];
   canEdit: boolean;
   onAddRecu: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
 }) {
   const reel = TYPES_REELS.includes(m.typeOperation);
   const prix = prixLitreEffectif(m);
   const details = [
     m.stationService,
     m.numeroTicket ? `Ticket ${m.numeroTicket}` : null,
-    m.litres ? litres(m.litres) : null,
+    m.litres ? `${litres(m.litres)}${m.typeOperation === "DEPENSE" || m.typeOperation === "COMPLEMENT" ? (m.pleinComplet ? " (plein complet)" : " (partiel)") : ""}` : null,
     prix ? `${nombre(prix)} F/L` : null,
     m.kilometrage ? km(m.kilometrage) : null,
   ].filter(Boolean);
   const sansRecu = reel && m.montant > 0 && (m.recus?.length ?? 0) === 0;
-  const prixHorsNorme = anomalies.find((a) => a.type === "prix_litre");
+  const alertes = anomalies.filter((a) => a.code !== "RECU_ABSENT");
 
   return (
     <li className="px-4 py-3">
@@ -195,7 +247,11 @@ function MouvementItem({
             <TypeMouvementBadge type={m.typeOperation} />
             <span className="text-xs text-slate-500 dark:text-slate-400">{dateHeure(m.dateOperation)}</span>
             {sansRecu && <Badge tone="warning">Sans reçu</Badge>}
-            {prixHorsNorme && <Badge tone={prixHorsNorme.gravite}>Prix hors norme</Badge>}
+            {alertes.map((a) => (
+              <span key={a.id} title={`${a.titre} : ${a.message}`}>
+                <Badge tone={GRAVITES[a.gravite].tone}>{LIBELLES_CONTROLE[a.code]}</Badge>
+              </span>
+            ))}
           </div>
           {details.length > 0 && <p className="text-[13px] text-slate-600 dark:text-slate-400">{details.join(" · ")}</p>}
           {m.commentaire && <p className="text-[13px] text-slate-500 dark:text-slate-400">{m.commentaire}</p>}
@@ -229,10 +285,25 @@ function MouvementItem({
         </ul>
       )}
 
-      {reel && canEdit && (
-        <div className="mt-2">
-          <Button type="button" variant="ghost" size="xs" icon={<Paperclip />} onClick={onAddRecu}>
-            Ajouter un reçu
+      {canEdit && (
+        <div className="mt-2 flex flex-wrap gap-1">
+          {reel && (
+            <Button type="button" variant="ghost" size="xs" icon={<Paperclip />} onClick={onAddRecu}>
+              Ajouter un reçu
+            </Button>
+          )}
+          <Button type="button" variant="ghost" size="xs" icon={<Pencil />} onClick={onEdit}>
+            Modifier
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            icon={<Trash2 />}
+            onClick={onDelete}
+            className="text-red-600 hover:bg-red-50 hover:text-red-700 dark:text-red-400 dark:hover:bg-red-950/40"
+          >
+            Supprimer
           </Button>
         </div>
       )}

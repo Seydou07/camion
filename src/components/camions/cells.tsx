@@ -3,9 +3,9 @@
 import { Truck } from "lucide-react";
 import { Progress } from "@/components/ui";
 import { cn } from "@/lib/utils";
-import { echeance, km, nombre, pourcent } from "@/lib/format";
+import { echeance, km, pourcent } from "@/lib/format";
 import type { CamionBase } from "./types";
-import { budgetPourcent, prochaineEcheance, vidangeInfo } from "./utils";
+import { budgetPourcent, libelleVidange, prochaineEcheance, vidangeInfo } from "./utils";
 
 export const toneText = {
   danger: "text-red-700 dark:text-red-400",
@@ -32,16 +32,22 @@ export function VehiculeVignette({ photo, className }: { photo: string | null; c
   );
 }
 
-/** « dans 2 300 km » / « dépassée de 450 km », avec le kilométrage cible. */
+/** État de la vidange lu dans le plan d'entretien : « dans 2 300 km », « dépassée de 450 km », « À renseigner ». */
 export function VidangeCellule({ camion, compact }: { camion: CamionBase; compact?: boolean }) {
   const v = vidangeInfo(camion);
-  if (v.resteKm === null) return <span className="text-slate-400">Non planifiée</span>;
+  if (v.statut === "non_planifiee") return <span className="whitespace-nowrap text-slate-400">Non planifiée</span>;
+  if (v.statut === "a_renseigner") {
+    return (
+      <span className="inline-flex flex-col items-end leading-tight">
+        <span className={cn("whitespace-nowrap font-medium", toneText.warning)}>À renseigner</span>
+        {!compact && <span className="whitespace-nowrap text-xs text-slate-500">dernière vidange inconnue</span>}
+      </span>
+    );
+  }
   return (
     <span className="tabular inline-flex flex-col items-end leading-tight">
-      <span className={cn("font-medium", toneText[v.tone])}>
-        {v.resteKm < 0 ? `dépassée de ${nombre(-v.resteKm)} km` : `dans ${nombre(v.resteKm)} km`}
-      </span>
-      {!compact && <span className="text-xs text-slate-500">à {km(v.prochaineKm)}</span>}
+      <span className={cn("whitespace-nowrap font-medium", toneText[v.tone])}>{libelleVidange(v)}</span>
+      {!compact && v.prochaineKm !== null && <span className="whitespace-nowrap text-xs text-slate-500">à {km(v.prochaineKm)}</span>}
     </span>
   );
 }

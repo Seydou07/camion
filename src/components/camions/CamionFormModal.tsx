@@ -9,7 +9,7 @@ import { km, toDateInput } from "@/lib/format";
 import { TYPES_CARBURANT, nomComplet } from "@/lib/labels";
 import { useIsAdmin } from "@/hooks/useRole";
 import type { CamionBase, CamionFormErrors, CamionFormValues, CamionStatut, ChauffeurLite } from "./types";
-import { STATUTS_MODIFIABLES, TRANSMISSIONS, normaliserImmatriculation, parseNombre } from "./utils";
+import { STATUTS_MODIFIABLES, TRANSMISSIONS, normaliserImmatriculation, parseNombre, valeurRenseignee } from "./utils";
 
 const FORM_ID = "camion-form";
 const TYPES_PHOTO = ["image/jpeg", "image/png", "image/webp"];
@@ -27,10 +27,13 @@ interface CamionFormModalProps {
 
 function valeursInitiales(c?: CamionBase | null): CamionFormValues {
   const str = (v: number | string | null | undefined) => (v === null || v === undefined ? "" : String(v));
+  // La vidange est éditée dans le plan d'entretien (source unique).
+  const plan = c?.planVidange ?? null;
   return {
     immatriculation: c?.immatriculation ?? "",
-    marque: c?.marque ?? "",
-    modele: c?.modele ?? "",
+    // Les valeurs de remplissage (« Non spécifié ») sont présentées comme vides.
+    marque: valeurRenseignee(c?.marque) ?? "",
+    modele: valeurRenseignee(c?.modele) ?? "",
     annee: str(c?.annee),
     numeroChassis: c?.numeroChassis ?? "",
     couleur: c?.couleur ?? "",
@@ -49,8 +52,10 @@ function valeursInitiales(c?: CamionBase | null): CamionFormValues {
     dateDebutVisiteTechnique: toDateInput(c?.dateDebutVisiteTechnique),
     prochaineVisite: toDateInput(c?.prochaineVisite),
     dateExpirationCarteGrise: toDateInput(c?.dateExpirationCarteGrise),
-    frequenceVidange: str(c?.frequenceVidange),
-    dernierKilometrageVidange: c ? str(c.dernierKilometrageVidange) : "",
+    frequenceVidange: str(plan ? plan.frequenceKilometrage : c?.frequenceVidange),
+    frequenceVidangeJours: str(plan?.frequenceJours),
+    dernierKilometrageVidange: plan && plan.kilometrageDernier > 0 ? String(plan.kilometrageDernier) : "",
+    dateDerniereVidange: toDateInput(plan?.derniereDate),
     dotationAnnuelle: str(c?.dotationAnnuelle),
     notes: c?.notes ?? "",
   };
@@ -66,7 +71,8 @@ function valider(v: CamionFormValues, camion: CamionBase | null | undefined, isA
   else if (immat.length > 30) e.immatriculation = "30 caractères maximum.";
   else if (!/^[A-Z0-9 -]+$/.test(immat)) e.immatriculation = "Lettres, chiffres, espaces et tirets uniquement.";
 
-  if (!v.marque.trim()) e.marque = "La marque est obligatoire.";
+  // Une fiche importée sans marque (« Non spécifié ») reste modifiable sans la renseigner.
+  if (!v.marque.trim() && (!camion || valeurRenseignee(camion.marque))) e.marque = "La marque est obligatoire.";
 
   const annee = parseNombre(v.annee);
   if (annee !== null && (!Number.isInteger(annee) || annee < 1950 || annee > anneeCourante + 1))
@@ -100,14 +106,19 @@ function valider(v: CamionFormValues, camion: CamionBase | null | undefined, isA
   if (freq !== null && (!Number.isInteger(freq) || freq < 1 || freq > 200000))
     e.frequenceVidange = "Nombre entier entre 1 et 200 000 km.";
 
-  if (!camion) {
-    const derniere = parseNombre(v.dernierKilometrageVidange);
-    if (derniere !== null) {
-      if (!Number.isInteger(derniere) || derniere < 0) e.dernierKilometrageVidange = "Nombre entier positif.";
-      else if (kmActuel !== null && !Number.isNaN(kmActuel) && derniere > kmActuel)
-        e.dernierKilometrageVidange = "Supérieur au kilométrage actuel.";
-    }
+  const jours = parseNombre(v.frequenceVidangeJours);
+  if (jours !== null && (!Number.isInteger(jours) || jours < 1 || jours > 3650))
+    e.frequenceVidangeJours = "Nombre entier de jours (1 à 3 650).";
+
+  const derniere = parseNombre(v.dernierKilometrageVidange);
+  const compteur = kmActuel ?? camion?.kilometrageActuel ?? null;
+  if (derniere !== null) {
+    if (!Number.isInteger(derniere) || derniere < 0) e.dernierKilometrageVidange = "Nombre entier positif.";
+    else if (compteur !== null && !Number.isNaN(compteur) && derniere > compteur)
+      e.dernierKilometrageVidange = "Supérieur au kilométrage au compteur.";
   }
+  if (v.dateDerniereVidange && new Date(v.dateDerniereVidange).getTime() > Date.now())
+    e.dateDerniereVidange = "La date ne peut pas être dans le futur.";
 
   const dotation = parseNombre(v.dotationAnnuelle);
   if (dotation !== null && (Number.isNaN(dotation) || dotation < 0)) e.dotationAnnuelle = "Montant positif attendu.";
@@ -136,6 +147,10 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
   const [photo, setPhoto] = useState<PendingFile[]>([]);
   const [photoError, setPhotoError] = useState<string>();
   const [submitting, setSubmitting] = useState(false);
+  const [motifCorrection, setMotifCorrection] = useState("");
+  const kmFormulaire = parseNombre(values.kilometrageActuel);
+  const baisseCompteur =
+    !!camion && isAdmin && kmFormulaire !== null && !Number.isNaN(kmFormulaire) && kmFormulaire < camion.kilometrageActuel;
 
   const { data: chauffeursData } = useSWR<ChauffeurLite[]>("/api/chauffeurs", fetcher);
 
@@ -187,8 +202,9 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
     const num = (s: string) => parseNombre(s);
     const payload: Record<string, unknown> = {
       immatriculation: normaliserImmatriculation(values.immatriculation),
-      marque: values.marque.trim(),
-      modele: values.modele.trim(),
+      // Marque obligatoire côté API : une valeur de remplissage existante est conservée.
+      marque: values.marque.trim() || camion?.marque || "",
+      modele: values.modele.trim() || (camion && !valeurRenseignee(camion.modele) ? camion.modele ?? "" : ""),
       annee: num(values.annee),
       numeroChassis: values.numeroChassis.trim().toUpperCase(),
       couleur: values.couleur.trim(),
@@ -207,6 +223,7 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
       prochaineVisite: values.prochaineVisite || null,
       dateExpirationCarteGrise: values.dateExpirationCarteGrise || null,
       frequenceVidange: num(values.frequenceVidange),
+      frequenceVidangeJours: num(values.frequenceVidangeJours),
       dotationAnnuelle: num(values.dotationAnnuelle),
       notes: values.notes.trim(),
     };
@@ -214,8 +231,18 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
     if (!camion) {
       payload.kilometrageActuel = kmSaisi ?? 0;
       payload.dernierKilometrageVidange = num(values.dernierKilometrageVidange);
-    } else if (kmSaisi !== null && kmSaisi !== camion.kilometrageActuel) {
-      payload.kilometrageActuel = kmSaisi;
+      payload.dateDerniereVidange = values.dateDerniereVidange || null;
+    } else {
+      if (kmSaisi !== null && kmSaisi !== camion.kilometrageActuel) {
+        payload.kilometrageActuel = kmSaisi;
+        if (kmSaisi < camion.kilometrageActuel) payload.motifCorrection = motifCorrection.trim() || null;
+      }
+      // Dernière vidange : envoyée seulement si modifiée (sinon une réalisation récente serait écrasée).
+      const initiales = valeursInitiales(camion);
+      if (values.dernierKilometrageVidange !== initiales.dernierKilometrageVidange)
+        payload.dernierKilometrageVidange = num(values.dernierKilometrageVidange);
+      if (values.dateDerniereVidange !== initiales.dateDerniereVidange)
+        payload.dateDerniereVidange = values.dateDerniereVidange || null;
     }
     return payload;
   };
@@ -223,6 +250,11 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const found = valider(values, camion, isAdmin);
+    if (baisseCompteur && !motifCorrection.trim()) {
+      setErrors({ ...found, kilometrageActuel: "Indiquez le motif de la correction ci-dessous." });
+      toast.error("Formulaire incomplet", "Le motif de la correction du compteur est obligatoire.");
+      return;
+    }
     if (Object.values(found).some(Boolean)) {
       setErrors(found);
       toast.error("Formulaire incomplet", "Corrigez les champs signalés en rouge.");
@@ -344,9 +376,22 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
               label={edition ? "Kilométrage au compteur" : "Kilométrage au compteur *"}
               inputMode="numeric"
               suffix="km"
-              hint={edition ? "Mis à jour automatiquement à la clôture des voyages." : undefined}
+              hint={
+                edition
+                  ? "Avancé automatiquement par les voyages, pleins et réparations. Une saisie ici est historisée comme relevé manuel."
+                  : undefined
+              }
               {...bind("kilometrageActuel")}
             />
+            {baisseCompteur && (
+              <Input
+                label="Motif de la correction du compteur *"
+                placeholder="Ex. erreur de saisie au départ du voyage V-2026-014"
+                value={motifCorrection}
+                onChange={(e) => setMotifCorrection(e.target.value)}
+                hint={`Le compteur baisse de ${km((camion?.kilometrageActuel ?? 0) - (kmFormulaire ?? 0))} : correction administrateur historisée.`}
+              />
+            )}
           </div>
         </Section>
 
@@ -386,28 +431,38 @@ export function CamionFormModal({ camion, onClose, onSaved }: CamionFormModalPro
 
         <Divider />
 
-        <Section title="Entretien">
+        <Section
+          title="Vidange"
+          description="Enregistrée dans le plan d'entretien du camion : l'échéance est atteinte au premier des deux intervalles."
+        >
           <div className={grid}>
             <Input
-              label="Fréquence de vidange"
+              label="Intervalle en kilomètres"
               inputMode="numeric"
               suffix="km"
               placeholder="10 000"
-              hint="Intervalle entre deux vidanges."
               {...bind("frequenceVidange")}
             />
             <Input
-              label="Kilométrage de la dernière vidange"
+              label="Intervalle en jours"
+              inputMode="numeric"
+              suffix="jours"
+              placeholder="180"
+              hint="Facultatif."
+              {...bind("frequenceVidangeJours")}
+            />
+            <Input
+              label="Dernière vidange"
               inputMode="numeric"
               suffix="km"
-              disabled={edition}
               hint={
                 edition
-                  ? "Mis à jour en enregistrant une réparation de type « Vidange »."
-                  : "Par défaut : le kilométrage actuel."
+                  ? "Mise à jour automatiquement en enregistrant une vidange terminée."
+                  : "Par défaut : le kilométrage au compteur."
               }
               {...bind("dernierKilometrageVidange")}
             />
+            <Input label="Date de la dernière vidange" type="date" max={toDateInput(new Date())} {...bind("dateDerniereVidange")} />
           </div>
         </Section>
 

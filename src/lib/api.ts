@@ -38,8 +38,22 @@ const MSG_ADMIN =
   "Non autorisé : seuls les administrateurs peuvent effectuer cette opération";
 
 /**
- * Vérifie la session ET relit l'utilisateur en base : un compte supprimé ou
- * rétrogradé perd immédiatement ses droits, même si son JWT est encore valide.
+ * Cache court des comptes relus en base : évite une requête SQL à chaque appel
+ * d'API. Vidé dès qu'un compte est modifié ou supprimé (invaliderCacheUtilisateur).
+ */
+const CACHE_UTILISATEUR_MS = 30_000;
+const cacheUtilisateurs = new Map<number, { ctx: AuthContext | null; expire: number }>();
+
+/** À appeler après toute modification ou suppression d'un compte. */
+export function invaliderCacheUtilisateur(userId?: number) {
+  if (userId === undefined) cacheUtilisateurs.clear();
+  else cacheUtilisateurs.delete(userId);
+}
+
+/**
+ * Vérifie la session ET relit l'utilisateur en base (cache de 30 s, vidé à chaque
+ * modification de compte) : un compte supprimé ou rétrogradé perd ses droits
+ * immédiatement, même si son JWT est encore valide.
  */
 export async function getAuthContext(): Promise<AuthContext | null> {
   try {
@@ -48,12 +62,18 @@ export async function getAuthContext(): Promise<AuthContext | null> {
     const userId = rawId ? Number(rawId) : NaN;
     if (!Number.isInteger(userId) || userId <= 0) return null;
 
+    const enCache = cacheUtilisateurs.get(userId);
+    if (enCache && enCache.expire > Date.now()) return enCache.ctx;
+
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: { id: true, role: true, name: true },
     });
-    if (!user || !(ROLES.ALL as string[]).includes(user.role)) return null;
-    return { userId: user.id, role: user.role as Role, name: user.name };
+    const ctx = user && (ROLES.ALL as string[]).includes(user.role)
+      ? { userId: user.id, role: user.role as Role, name: user.name }
+      : null;
+    cacheUtilisateurs.set(userId, { ctx, expire: Date.now() + CACHE_UTILISATEUR_MS });
+    return ctx;
   } catch (error) {
     console.error("Erreur de vérification de session:", error);
     return null;

@@ -1,7 +1,7 @@
 "use client";
 
 import React from "react";
-import { CalendarPlus, CheckCircle2, Pencil, Trash2 } from "lucide-react";
+import { CalendarPlus, CheckCircle2, History, Pencil, Trash2 } from "lucide-react";
 import {
   Button,
   DataTable,
@@ -15,12 +15,12 @@ import {
 } from "@/components/ui";
 import type { Column, SelectOption } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
-import { dateCourte, echeance, km, nombre } from "@/lib/format";
+import { dateCourte, km } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { PlanLigne } from "./plan-utils";
+import { estTerminee, libelleIntervalle, libelleReste, type PlanLigne } from "./plan-utils";
 import { STATUTS_PLANIFICATION, libelleType } from "./types";
 
-type Filtre = "actives" | "retard" | "proche" | "terminees" | "toutes";
+type Filtre = "actives" | "retard" | "bientot" | "renseigner" | "terminees" | "toutes";
 
 interface PlanEntretienTabProps {
   lignes: PlanLigne[];
@@ -29,6 +29,7 @@ interface PlanEntretienTabProps {
   camionOptions: SelectOption[];
   onPlanifier: () => void;
   onRealiser: (ligne: PlanLigne) => void;
+  onSaisirDerniere: (ligne: PlanLigne) => void;
   onModifier: (ligne: PlanLigne) => void;
   onSupprimer: (ligne: PlanLigne) => void;
 }
@@ -40,6 +41,7 @@ export function PlanEntretienTab({
   camionOptions,
   onPlanifier,
   onRealiser,
+  onSaisirDerniere,
   onModifier,
   onSupprimer,
 }: PlanEntretienTabProps) {
@@ -70,58 +72,97 @@ export function PlanEntretienTab({
       header: "Camion",
       render: (l) => (
         <div className="min-w-0">
-          <p className="font-medium text-slate-900 dark:text-slate-100">{l.camion?.immatriculation}</p>
-          <p className="text-xs text-slate-500 dark:text-slate-400">Compteur {km(l.camion?.kilometrageActuel)}</p>
+          <p className="whitespace-nowrap font-medium text-slate-900 dark:text-slate-100">{l.camion?.immatriculation}</p>
+          <p className="whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">Compteur {km(l.camion?.kilometrageActuel)}</p>
         </div>
       ),
     },
     {
       key: "type",
       header: "Entretien",
-      render: (l) => (
-        <div className="min-w-0 max-w-[16rem]">
-          <p className="text-slate-900 dark:text-slate-100">{libelleType(l.type)}</p>
-          {l.frequenceKilometrage ? (
-            <p className="text-xs text-slate-500 dark:text-slate-400">Tous les {nombre(l.frequenceKilometrage)} km</p>
-          ) : l.description ? (
-            <p className="truncate text-xs text-slate-500 dark:text-slate-400" title={l.description}>{l.description}</p>
-          ) : null}
-        </div>
-      ),
+      render: (l) => {
+        const intervalle = libelleIntervalle(l);
+        return (
+          <div className="min-w-0 max-w-[16rem]">
+            <p className="text-slate-900 dark:text-slate-100">{libelleType(l.type)}</p>
+            {intervalle ? (
+              <p className="whitespace-nowrap text-xs text-slate-500 dark:text-slate-400">{intervalle}</p>
+            ) : l.description ? (
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400" title={l.description}>{l.description}</p>
+            ) : null}
+            {!estTerminee(l.urgence) && (
+              <p
+                className={cn(
+                  "whitespace-nowrap text-xs sm:hidden",
+                  l.urgence === "en_retard"
+                    ? "text-red-700 dark:text-red-400"
+                    : l.urgence === "a_jour"
+                      ? "text-slate-500 dark:text-slate-400"
+                      : "text-amber-700 dark:text-amber-400"
+                )}
+              >
+                {l.urgence === "a_renseigner" ? "À renseigner" : libelleReste(l)}
+              </p>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      key: "derniere",
+      header: "Dernière réalisation",
+      hideBelow: "md",
+      render: (l) =>
+        l.echeance?.jamaisRealise ? (
+          <span className="text-slate-400">Non renseignée</span>
+        ) : (
+          <div className="whitespace-nowrap">
+            <p className="tabular">{l.kilometrageDernier > 0 ? km(l.kilometrageDernier) : "—"}</p>
+            {l.derniereDate && <p className="text-xs text-slate-500 dark:text-slate-400">le {dateCourte(l.derniereDate)}</p>}
+          </div>
+        ),
     },
     {
       key: "echeance",
       header: "Échéance",
-      render: (l) => (
-        <div className="whitespace-nowrap">
-          <p className="tabular">{km(l.kilometrageCible)}</p>
-          {l.dateLimite && (
-            <p className={cn("text-xs", l.jours !== null && l.jours < 0 ? "text-red-700 dark:text-red-400" : "text-slate-500 dark:text-slate-400")}>
-              au plus tard le {dateCourte(l.dateLimite)}
-            </p>
-          )}
-        </div>
-      ),
+      hideBelow: "sm",
+      render: (l) =>
+        l.urgence === "a_renseigner" ? (
+          <span className="text-slate-400">—</span>
+        ) : (
+          <div className="whitespace-nowrap">
+            {l.echeance?.kilometrageCible ? <p className="tabular">{km(l.echeance.kilometrageCible)}</p> : null}
+            {l.dateLimite && (
+              <p className={cn(l.echeance?.kilometrageCible ? "text-xs text-slate-500 dark:text-slate-400" : "")}>
+                {l.echeance?.kilometrageCible ? "ou le " : "le "}
+                {dateCourte(l.dateLimite)}
+              </p>
+            )}
+          </div>
+        ),
     },
     {
       key: "restant",
       header: "Reste",
       align: "right",
       render: (l) => {
-        if (l.urgence === "termine") return <span className="text-slate-400">—</span>;
-        const depasse = l.kmRestants <= 0;
+        if (estTerminee(l.urgence)) return <span className="text-slate-400">—</span>;
+        if (l.urgence === "a_renseigner") {
+          return <span className="whitespace-nowrap text-[13px] text-amber-700 dark:text-amber-400">À renseigner</span>;
+        }
         return (
-          <div className="whitespace-nowrap">
-            <p
-              className={cn(
-                "tabular font-medium",
-                depasse ? "text-red-700 dark:text-red-400" : l.urgence === "proche" ? "text-amber-700 dark:text-amber-400" : "text-slate-900 dark:text-slate-100"
-              )}
-            >
-              {depasse ? `dépassé de ${km(-l.kmRestants)}` : km(l.kmRestants)}
-            </p>
-            {l.dateLimite && <p className="text-xs text-slate-500 dark:text-slate-400">{echeance(l.dateLimite)}</p>}
-          </div>
+          <span
+            className={cn(
+              "tabular whitespace-nowrap text-[13px] font-medium",
+              l.urgence === "en_retard"
+                ? "text-red-700 dark:text-red-400"
+                : l.urgence === "bientot"
+                  ? "text-amber-700 dark:text-amber-400"
+                  : "text-slate-900 dark:text-slate-100"
+            )}
+          >
+            {libelleReste(l)}
+          </span>
         );
       },
     },
@@ -129,12 +170,7 @@ export function PlanEntretienTab({
       key: "statut",
       header: "Statut",
       hideBelow: "sm",
-      render: (l) =>
-        l.urgence === "proche" ? (
-          <StatusBadge map={{ proche: { label: "À prévoir", tone: "warning" } }} value="proche" />
-        ) : (
-          <StatusBadge map={STATUTS_PLANIFICATION} value={l.statut} />
-        ),
+      render: (l) => <StatusBadge map={STATUTS_PLANIFICATION} value={l.urgence} />,
     },
   ];
 
@@ -145,11 +181,29 @@ export function PlanEntretienTab({
       align: "right",
       render: (l) => (
         <div className="flex items-center justify-end gap-1">
-          {l.urgence !== "termine" && (
-            <Button type="button" variant="ghost" size="sm" icon={<CheckCircle2 />} onClick={() => onRealiser(l)}>
-              <span className="hidden md:inline">Marquer réalisée</span>
-              <span className="md:hidden">Réalisée</span>
+          {l.urgence === "a_renseigner" ? (
+            <Button type="button" variant="ghost" size="sm" icon={<History />} onClick={() => onSaisirDerniere(l)}>
+              <span className="hidden md:inline">Saisir la dernière réalisation</span>
+              <span className="md:hidden">Saisir</span>
             </Button>
+          ) : (
+            !estTerminee(l.urgence) && (
+              <Button type="button" variant="ghost" size="sm" icon={<CheckCircle2 />} onClick={() => onRealiser(l)}>
+                <span className="hidden md:inline">Marquer réalisée</span>
+                <span className="md:hidden">Réalisée</span>
+              </Button>
+            )
+          )}
+          {!estTerminee(l.urgence) && l.urgence !== "a_renseigner" && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label="Corriger la dernière réalisation"
+              title="Corriger la dernière réalisation"
+              icon={<History />}
+              onClick={() => onSaisirDerniere(l)}
+            />
           )}
           <Button type="button" variant="ghost" size="icon" aria-label="Modifier la planification" icon={<Pencil />} onClick={() => onModifier(l)} />
           <Button type="button" variant="ghost" size="icon" aria-label="Supprimer la planification" icon={<Trash2 />} onClick={() => onSupprimer(l)} />
@@ -165,9 +219,10 @@ export function PlanEntretienTab({
           value={filtre}
           onChange={setFiltre}
           options={[
-            { value: "actives", label: "À réaliser", count: compte("actives") },
+            { value: "actives", label: "Actifs", count: compte("actives") },
             { value: "retard", label: "En retard", count: compte("retard") },
-            { value: "proche", label: "À prévoir", count: compte("proche") },
+            { value: "bientot", label: "Bientôt", count: compte("bientot") },
+            { value: "renseigner", label: "À renseigner", count: compte("renseigner") },
             { value: "terminees", label: "Clôturées" },
             { value: "toutes", label: "Toutes" },
           ]}
@@ -192,8 +247,8 @@ export function PlanEntretienTab({
         data={pageItems}
         loading={loading}
         rowKey={(l) => l.id}
-        rowClassName={(l) => (l.urgence === "retard" ? "bg-red-50/40 dark:bg-red-950/10" : "")}
-        emptyMessage={filtre === "actives" ? "Aucun entretien à réaliser" : "Aucun entretien pour ce filtre"}
+        rowClassName={(l) => (l.urgence === "en_retard" ? "bg-red-50/40 dark:bg-red-950/10" : "")}
+        emptyMessage={filtre === "actives" ? "Aucun plan d'entretien actif" : "Aucun entretien pour ce filtre"}
         emptyDescription={
           filtre === "actives" && canEdit ? "Planifiez les vidanges et révisions pour être alerté avant l'échéance." : undefined
         }
@@ -206,13 +261,15 @@ export function PlanEntretienTab({
 function correspond(l: PlanLigne, f: Filtre): boolean {
   switch (f) {
     case "actives":
-      return l.urgence !== "termine";
+      return !estTerminee(l.urgence);
     case "retard":
-      return l.urgence === "retard";
-    case "proche":
-      return l.urgence === "proche";
+      return l.urgence === "en_retard";
+    case "bientot":
+      return l.urgence === "bientot";
+    case "renseigner":
+      return l.urgence === "a_renseigner";
     case "terminees":
-      return l.urgence === "termine";
+      return estTerminee(l.urgence);
     default:
       return true;
   }

@@ -20,8 +20,10 @@ interface PlanificationFormModalProps {
 interface FormState {
   camionId: string;
   type: string;
-  kilometrageDernier: string;
   frequenceKilometrage: string;
+  frequenceJours: string;
+  kilometrageDernier: string;
+  derniereDate: string;
   kilometrageCible: string;
   dateLimite: string;
   description: string;
@@ -32,7 +34,16 @@ type Errors = Partial<Record<keyof FormState, string>>;
 
 const FORM_ID = "form-planification";
 
+const estFutur = (d: string) => new Date(d).getTime() > Date.now();
+
 const FREQUENCES_SUGGEREES: Record<string, number> = { vidange: 10000, pneus: 60000, freinage: 30000 };
+
+/** Consignes du plan, sans les traces automatiques « Réalisé le … ». */
+const consignes = (d: string | null | undefined) =>
+  (d ?? "")
+    .split("\n")
+    .filter((l) => !l.startsWith("Réalisé le "))
+    .join("\n");
 
 export default function PlanificationFormModal(props: PlanificationFormModalProps) {
   if (!props.isOpen) return null;
@@ -47,18 +58,22 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
       ? {
           camionId: String(initialData.camionId),
           type: initialData.type,
-          kilometrageDernier: String(initialData.kilometrageDernier ?? ""),
           frequenceKilometrage: initialData.frequenceKilometrage ? String(initialData.frequenceKilometrage) : "",
-          kilometrageCible: String(initialData.kilometrageCible),
-          dateLimite: toDateInput(initialData.dateLimite),
-          description: initialData.description ?? "",
+          frequenceJours: initialData.frequenceJours ? String(initialData.frequenceJours) : "",
+          kilometrageDernier: initialData.kilometrageDernier > 0 ? String(initialData.kilometrageDernier) : "",
+          derniereDate: toDateInput(initialData.derniereDate),
+          kilometrageCible: !initialData.frequenceKilometrage && initialData.kilometrageCible > 0 ? String(initialData.kilometrageCible) : "",
+          dateLimite: !initialData.frequenceJours ? toDateInput(initialData.dateLimite) : "",
+          description: consignes(initialData.description),
           actif: estActive(initialData.statut) ? "oui" : initialData.statut,
         }
       : {
           camionId: "",
           type: "vidange",
-          kilometrageDernier: "",
           frequenceKilometrage: String(FREQUENCES_SUGGEREES.vidange),
+          frequenceJours: "",
+          kilometrageDernier: "",
+          derniereDate: "",
           kilometrageCible: "",
           dateLimite: "",
           description: "",
@@ -74,20 +89,14 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
   };
 
   const camion = camions.find((c) => String(c.id) === form.camionId);
-  const dernier = Number(form.kilometrageDernier) || 0;
-  const frequence = Number(form.frequenceKilometrage) || 0;
-  const cibleCalculee = frequence > 0 ? dernier + frequence : null;
-  const cible = form.kilometrageCible ? Number(form.kilometrageCible) : cibleCalculee;
-
-  const onCamionChange = (value: string) => {
-    const c = camions.find((x) => String(x.id) === value);
-    setForm((prev) => ({
-      ...prev,
-      camionId: value,
-      kilometrageDernier: prev.kilometrageDernier || (c?.kilometrageActuel ? String(c.kilometrageActuel) : ""),
-    }));
-    setErrors((prev) => ({ ...prev, camionId: undefined }));
-  };
+  const kmCamion = camion?.kilometrageActuel ?? null;
+  const num = (v: string) => (v.trim() === "" ? null : Number(v.replace(/\s/g, "")));
+  const freqKm = num(form.frequenceKilometrage);
+  const freqJours = num(form.frequenceJours);
+  const dernierSaisi = num(form.kilometrageDernier);
+  // Sans saisie, le suivi démarre au compteur actuel (création) ou garde la valeur existante.
+  const dernier = dernierSaisi ?? (isEdit ? initialData!.kilometrageDernier : (kmCamion ?? 0));
+  const prochaineKm = freqKm && freqKm > 0 ? dernier + freqKm : null;
 
   const onTypeChange = (value: string) => {
     setForm((prev) => ({
@@ -100,10 +109,19 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     const e: Errors = {};
+    const entier = (v: number | null) => v === null || (Number.isInteger(v) && v >= 0);
     if (!form.camionId) e.camionId = "Choisissez le camion.";
     if (!form.type) e.type = "Choisissez le type d'entretien.";
-    if (cible === null || !Number.isFinite(cible)) e.kilometrageCible = "Indiquez l'échéance ou une fréquence.";
-    else if (cible < dernier) e.kilometrageCible = "L'échéance doit dépasser le dernier entretien.";
+    if (!entier(freqKm) || freqKm === 0) e.frequenceKilometrage = "Nombre entier positif.";
+    if (!entier(freqJours) || freqJours === 0) e.frequenceJours = "Nombre entier de jours.";
+    if (!entier(dernierSaisi)) e.kilometrageDernier = "Nombre entier positif.";
+    else if (dernierSaisi !== null && kmCamion !== null && dernierSaisi > kmCamion)
+      e.kilometrageDernier = `Ne peut pas dépasser le compteur (${formatKm(kmCamion)}).`;
+    if (form.derniereDate && estFutur(form.derniereDate)) e.derniereDate = "Date dans le futur.";
+    const cible = num(form.kilometrageCible);
+    if (!freqKm && !freqJours && !cible && !form.dateLimite)
+      e.frequenceKilometrage = "Indiquez un intervalle (km ou jours), ou une échéance ponctuelle.";
+    if (!freqKm && cible !== null && cible <= dernier) e.kilometrageCible = "L'échéance doit dépasser la dernière réalisation.";
     if (Object.keys(e).length) {
       setErrors(e);
       return;
@@ -112,12 +130,14 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
     const payload: Record<string, unknown> = {
       camionId: Number(form.camionId),
       type: form.type,
-      kilometrageDernier: dernier,
-      frequenceKilometrage: frequence > 0 ? frequence : null,
-      kilometrageCible: Math.round(cible as number),
-      dateLimite: form.dateLimite || null,
+      frequenceKilometrage: freqKm,
+      frequenceJours: freqJours,
+      derniereDate: form.derniereDate || null,
+      kilometrageCible: freqKm ? null : cible,
+      dateLimite: freqJours ? null : form.dateLimite || null,
       description: form.description.trim() || null,
     };
+    if (dernierSaisi !== null) payload.kilometrageDernier = dernierSaisi;
     if (isEdit) payload.statut = form.actif === "oui" ? "planifie" : form.actif;
     try {
       if (isEdit) await api.put(`/api/maintenances-planifiees/${initialData!.id}`, payload);
@@ -146,8 +166,8 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
       onClose={onClose}
       preventClose={submitting}
       size="lg"
-      title={isEdit ? `Modifier l'entretien ${libelleType(initialData!.type).toLowerCase()}` : "Planifier un entretien"}
-      description="L'échéance est atteinte au premier des deux termes : kilométrage ou date limite."
+      title={isEdit ? `Modifier le plan ${libelleType(initialData!.type).toLowerCase()}` : "Planifier un entretien"}
+      description="L'échéance est atteinte au premier des deux termes : kilomètres ou jours depuis la dernière réalisation."
       footer={
         <>
           <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
@@ -164,52 +184,83 @@ function PlanificationForm({ onClose, onSuccess, initialData, camions }: Planifi
           label="Camion *"
           placeholder="Choisir un camion"
           value={form.camionId}
-          onChange={onCamionChange}
+          onChange={(v) => set("camionId", v)}
           options={camionOptions}
           error={errors.camionId}
           disabled={isEdit}
         />
         <Select label="Type d'entretien *" value={form.type} onChange={onTypeChange} options={typeOptions} error={errors.type} />
         <Input
-          label="Dernier entretien"
-          type="number"
-          inputMode="numeric"
-          min={0}
-          suffix="km"
-          value={form.kilometrageDernier}
-          onChange={(e) => set("kilometrageDernier", e.target.value)}
-          hint={camion?.kilometrageActuel ? `Compteur actuel : ${formatKm(camion.kilometrageActuel)}` : undefined}
-        />
-        <Input
-          label="Fréquence"
+          label="Intervalle en kilomètres"
           type="number"
           inputMode="numeric"
           min={1}
           suffix="km"
           value={form.frequenceKilometrage}
           onChange={(e) => set("frequenceKilometrage", e.target.value)}
-          hint="Le cycle suivant est replanifié automatiquement."
+          error={errors.frequenceKilometrage}
+          hint={prochaineKm !== null ? `Prochaine échéance : ${formatKm(prochaineKm)}` : "Le cycle suivant est programmé à chaque réalisation."}
         />
         <Input
-          label="Échéance kilométrique *"
+          label="Intervalle en jours"
+          type="number"
+          inputMode="numeric"
+          min={1}
+          suffix="jours"
+          value={form.frequenceJours}
+          onChange={(e) => set("frequenceJours", e.target.value)}
+          error={errors.frequenceJours}
+          hint="Facultatif. Ex. 180 pour une vidange au moins tous les six mois."
+        />
+        <Input
+          label="Dernière réalisation"
           type="number"
           inputMode="numeric"
           min={0}
           suffix="km"
-          value={form.kilometrageCible}
-          placeholder={cibleCalculee ? String(cibleCalculee) : undefined}
-          onChange={(e) => set("kilometrageCible", e.target.value)}
-          error={errors.kilometrageCible}
-          hint={!form.kilometrageCible && cibleCalculee ? `Calculée : ${formatKm(cibleCalculee)}` : undefined}
+          value={form.kilometrageDernier}
+          placeholder={!isEdit && kmCamion !== null ? String(kmCamion) : undefined}
+          onChange={(e) => set("kilometrageDernier", e.target.value)}
+          error={errors.kilometrageDernier}
+          hint={kmCamion !== null ? `Compteur actuel : ${formatKm(kmCamion)}${!isEdit ? " (valeur par défaut)" : ""}` : undefined}
         />
-        <Input label="Date limite" type="date" value={form.dateLimite} onChange={(e) => set("dateLimite", e.target.value)} hint="Facultative" />
+        <Input
+          label="Date de la dernière réalisation"
+          type="date"
+          value={form.derniereDate}
+          max={toDateInput(new Date())}
+          onChange={(e) => set("derniereDate", e.target.value)}
+          error={errors.derniereDate}
+        />
+        {!freqKm && (
+          <Input
+            label="Échéance ponctuelle"
+            type="number"
+            inputMode="numeric"
+            min={0}
+            suffix="km"
+            value={form.kilometrageCible}
+            onChange={(e) => set("kilometrageCible", e.target.value)}
+            error={errors.kilometrageCible}
+            hint="Pour un entretien unique, sans intervalle."
+          />
+        )}
+        {!freqJours && (
+          <Input
+            label="Date limite"
+            type="date"
+            value={form.dateLimite}
+            onChange={(e) => set("dateLimite", e.target.value)}
+            hint="Facultative"
+          />
+        )}
         {isEdit && (
           <Select
             label="État"
             value={form.actif}
             onChange={(v) => set("actif", v)}
             options={[
-              { value: "oui", label: "À réaliser" },
+              { value: "oui", label: "Actif" },
               { value: "realise", label: "Réalisé (sans réparation enregistrée)" },
               { value: "annule", label: "Annulé" },
             ]}

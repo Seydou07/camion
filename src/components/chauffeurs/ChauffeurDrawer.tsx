@@ -3,12 +3,13 @@
 import Link from "next/link";
 import useSWR from "swr";
 import { Pencil, Phone, Trash2 } from "lucide-react";
-import { Button, DetailList, Drawer, Section, Skeleton } from "@/components/ui";
+import { Badge, Button, DetailList, Drawer, Section, Skeleton } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { fetcher } from "@/lib/fetcher";
 import { dateCourte, echeance, toneEcheance } from "@/lib/format";
 import { CHAUFFEUR_STATUTS, VOYAGE_STATUTS } from "@/lib/labels";
-import type { Chauffeur, PersonneRef, VoyageEnCours, VoyageResume } from "./types";
+import { GraviteBadge, StatutSignalementBadge } from "@/components/signalements/badges";
+import type { Chauffeur, ChauffeurDetail, PersonneRef, VoyageEnCours } from "./types";
 import { libelleCamion, nomChauffeur, telHref } from "./utils";
 
 interface ChauffeurDrawerProps {
@@ -40,17 +41,18 @@ export function ChauffeurDrawer({
   onDelete,
   onSelect,
 }: ChauffeurDrawerProps) {
-  // Camion de référence pour retrouver les voyages : le sien, ou celui de son titulaire.
   const titulaire = chauffeur.titulaireId ? chauffeurs.find((c) => c.id === chauffeur.titulaireId) : undefined;
-  const camionRef = chauffeur.camion ?? titulaire?.camion ?? null;
 
-  const { data: voyagesCamion, isLoading: voyagesLoading } = useSWR<VoyageResume[]>(
-    camionRef ? `/api/voyages?camionId=${camionRef.id}` : null,
-    fetcher
-  );
-  const derniersVoyages = (Array.isArray(voyagesCamion) ? voyagesCamion : [])
-    .filter((v) => v.chauffeur?.id === chauffeur.id || v.apprentis.some((a) => a.id === chauffeur.id))
-    .slice(0, 5);
+  // Fiche complète : affectations, voyages (conducteur et apprenti), signalements.
+  const { data: detail, isLoading: detailLoading } = useSWR<ChauffeurDetail>(`/api/chauffeurs/${chauffeur.id}`, fetcher);
+  const affectations = detail?.affectations ?? [];
+  const voyages = [
+    ...(detail?.voyages ?? []).map((v) => ({ ...v, role: "conducteur" as const })),
+    ...(detail?.voyagesApprenti ?? []).map((v) => ({ ...v, role: "apprenti" as const })),
+  ]
+    .sort((a, b) => b.dateDebut.localeCompare(a.dateDebut))
+    .slice(0, 10);
+  const signalements = detail?.signalements ?? [];
 
   const tone = toneEcheance(chauffeur.dateExpirationCnib);
 
@@ -155,30 +157,97 @@ export function ChauffeurDrawer({
           )}
         </Section>
 
-        <Section title="Derniers voyages" description={camionRef ? `Sur le camion ${camionRef.immatriculation}` : undefined}>
-          {!camionRef ? (
-            <p className="text-sm text-slate-500 dark:text-slate-400">Aucun camion de référence : historique indisponible.</p>
-          ) : voyagesLoading ? (
+        <Section title="Affectations" description="Historique des camions et titulaires.">
+          {detailLoading ? (
+            <Skeleton className="h-16 w-full" />
+          ) : affectations.length === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">Aucune affectation enregistrée.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {affectations.map((a) => (
+                <li key={a.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
+                  <div className="min-w-0">
+                    <p className="truncate text-slate-900 dark:text-slate-100">
+                      {a.role === "apprenti" ? (
+                        <>
+                          Apprenti de{" "}
+                          {a.titulaire ? <LienPersonne personne={a.titulaire} onSelect={onSelect} /> : "—"}
+                          {a.camion ? <span className="text-slate-500"> · {a.camion.immatriculation}</span> : null}
+                        </>
+                      ) : (
+                        <>Titulaire de {a.camion ? <LienCamion camion={a.camion} /> : "—"}</>
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Du {dateCourte(a.debut)} {a.fin ? `au ${dateCourte(a.fin)}` : "à aujourd'hui"}
+                      {a.motif ? ` · ${a.motif}` : ""}
+                    </p>
+                  </div>
+                  {!a.fin && <Badge tone="success">Actuelle</Badge>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+
+        <Section title="Voyages" description="Comme conducteur et comme apprenti.">
+          {detailLoading ? (
             <div className="space-y-2">
               <Skeleton className="h-10 w-full" />
               <Skeleton className="h-10 w-full" />
             </div>
-          ) : derniersVoyages.length === 0 ? (
+          ) : voyages.length === 0 ? (
             <p className="text-sm text-slate-500 dark:text-slate-400">Aucun voyage enregistré.</p>
           ) : (
             <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-              {derniersVoyages.map((v) => (
-                <li key={v.id} className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm">
-                  <div className="min-w-0">
-                    <p className="truncate font-medium text-slate-900 dark:text-slate-100">
-                      {v.numeroVoyage} <span className="font-normal text-slate-500">vers {v.destination}</span>
-                    </p>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {dateCourte(v.dateDebut)}
-                      {v.chauffeur?.id !== chauffeur.id ? " · comme apprenti" : ""}
-                    </p>
-                  </div>
-                  <StatusBadge map={VOYAGE_STATUTS} value={v.statut} />
+              {voyages.map((v) => (
+                <li key={`${v.role}-${v.id}`}>
+                  <Link
+                    href={`/voyages/${v.id}`}
+                    className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate font-medium text-slate-900 dark:text-slate-100">
+                        {v.numeroVoyage} <span className="font-normal text-slate-500">vers {v.destination}</span>
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {dateCourte(v.dateDebut)}
+                        {v.camion ? ` · ${v.camion.immatriculation}` : ""}
+                        {v.role === "apprenti" ? ` · comme apprenti${v.chauffeur ? ` de ${nomChauffeur(v.chauffeur)}` : ""}` : " · conducteur"}
+                      </p>
+                    </div>
+                    <StatusBadge map={VOYAGE_STATUTS} value={v.statut} />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Section>
+
+        <Section title="Signalements remontés" description="Défauts relevés lors de ses contrôles ou déclarés par lui.">
+          {detailLoading ? (
+            <Skeleton className="h-10 w-full" />
+          ) : signalements.length === 0 ? (
+            <p className="text-sm text-slate-500 dark:text-slate-400">Aucun signalement.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+              {signalements.slice(0, 10).map((sg) => (
+                <li key={sg.id}>
+                  <Link
+                    href={`/signalements?id=${sg.id}`}
+                    className="flex flex-col gap-1.5 px-3 py-2.5 text-sm transition-colors hover:bg-slate-50 dark:hover:bg-slate-800/40 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0">
+                      <p className="truncate text-slate-900 dark:text-slate-100">{sg.titre}</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {sg.camion.immatriculation} · {dateCourte(sg.dateSignalement)}
+                      </p>
+                    </div>
+                    <span className="flex shrink-0 gap-1.5">
+                      <GraviteBadge gravite={sg.gravite} />
+                      <StatutSignalementBadge statut={sg.statut} />
+                    </span>
+                  </Link>
                 </li>
               ))}
             </ul>

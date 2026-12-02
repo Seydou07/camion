@@ -15,7 +15,8 @@ import PlanificationFormModal from "./PlanificationFormModal";
 import { PlanEntretienTab } from "./PlanEntretienTab";
 import { ReparationsTab } from "./ReparationsTab";
 import { AlertesTab } from "./AlertesTab";
-import { SEUIL_JOURS, SEUIL_KM, coutEngage, enrichirPlan, estDuMois, trierPlan, type PlanLigne } from "./plan-utils";
+import { coutEngage, enrichirPlan, estDuMois, trierPlan, type PlanLigne } from "./plan-utils";
+import { DerniereRealisationModal, type PlanARenseigner } from "./DerniereRealisationModal";
 import {
   libelleType,
   referenceReparation,
@@ -60,8 +61,9 @@ export function MaintenanceView() {
   );
 
   /* ------------------------------ Indicateurs ------------------------------ */
-  const enRetard = plan.filter((l) => l.urgence === "retard").length;
-  const aPrevoir = plan.filter((l) => l.urgence === "proche").length;
+  const enRetard = plan.filter((l) => l.urgence === "en_retard").length;
+  const aPrevoir = plan.filter((l) => l.urgence === "bientot").length;
+  const aRenseigner = plan.filter((l) => l.urgence === "a_renseigner").length;
   const enCours = reparations.filter((r) => r.statut === "en_cours");
   const reparationsDuMois = reparations.filter((r) => estDuMois(r.date) && r.statut !== "annulee");
   const coutMois = reparationsDuMois.reduce((s, r) => s + coutEngage(r), 0);
@@ -71,6 +73,7 @@ export function MaintenanceView() {
   const [form, setForm] = React.useState<{ open: boolean; initial: Reparation | null; prefill?: ReparationPrefill }>({ open: false, initial: null });
   const [planForm, setPlanForm] = React.useState<{ open: boolean; initial: MaintenancePlanifiee | null }>({ open: false, initial: null });
   const [detail, setDetail] = React.useState<Reparation | null>(null);
+  const [saisieDerniere, setSaisieDerniere] = React.useState<PlanARenseigner | null>(null);
   const [suppression, setSuppression] = React.useState<Suppression | null>(null);
   const [deleting, setDeleting] = React.useState(false);
 
@@ -92,10 +95,29 @@ export function MaintenanceView() {
       camionId: l.camionId,
       type: l.type,
       kilometrage: l.camion?.kilometrageActuel || l.kilometrageCible,
-      description: `${libelleType(l.type)} planifiée (échéance ${km(l.kilometrageCible)})${l.description ? ` : ${l.description}` : ""}`,
+      description: `${libelleType(l.type)} planifiée${l.echeance?.kilometrageCible ? ` (échéance ${km(l.echeance.kilometrageCible)})` : ""}${
+        l.description ? ` : ${l.description.split("\n")[0]}` : ""
+      }`,
+      maintenancePlanifieeId: l.id,
     });
 
-  const vidangeDepuisAlerte = (a: Alerte) => {
+  const saisirDerniere = (l: PlanLigne) =>
+    setSaisieDerniere({
+      id: l.id,
+      type: l.type,
+      frequenceKilometrage: l.frequenceKilometrage,
+      frequenceJours: l.frequenceJours,
+      kilometrageDernier: l.kilometrageDernier,
+      derniereDate: l.derniereDate,
+      immatriculation: l.camion?.immatriculation,
+      kilometrageActuel: l.camion?.kilometrageActuel ?? 0,
+    });
+
+  /** Alerte d'entretien : saisie de la dernière réalisation ou réparation liée au plan. */
+  const entretienDepuisAlerte = (a: Alerte) => {
+    const ligne = a.maintenanceId ? plan.find((l) => l.id === a.maintenanceId) : undefined;
+    if (ligne?.urgence === "a_renseigner") return saisirDerniere(ligne);
+    if (ligne) return realiser(ligne);
     const c = camions.find((x) => x.id === a.camionId);
     ouvrirNouvelle({ camionId: a.camionId, type: "vidange", kilometrage: c?.kilometrageActuel ?? undefined, description: "Vidange moteur" });
   };
@@ -107,7 +129,7 @@ export function MaintenanceView() {
     rafraichir();
     if (edition) toast.success("Réparation modifiée");
     else if (prefill && saved?.statut === "terminee")
-      toast.success("Réparation enregistrée", "L'entretien planifié du même type est clôturé et, s'il est périodique, replanifié.");
+      toast.success("Réparation enregistrée", "L'entretien planifié est clôturé et, s'il est périodique, le cycle suivant est programmé.");
     else toast.success("Réparation enregistrée");
   };
 
@@ -157,16 +179,16 @@ export function MaintenanceView() {
           value={enRetard}
           tone={enRetard > 0 ? "danger" : "neutral"}
           icon={<AlertTriangle />}
-          subtitle={enRetard > 0 ? "échéance dépassée" : "aucun retard"}
+          subtitle={enRetard > 0 ? "échéance km ou date dépassée" : "aucun retard"}
           loading={planLoading}
           onClick={() => setOnglet("plan")}
         />
         <StatCard
-          title="À prévoir"
+          title="Bientôt dus"
           value={aPrevoir}
           tone={aPrevoir > 0 ? "warning" : "neutral"}
           icon={<CalendarClock />}
-          subtitle={`≤ ${SEUIL_JOURS} j ou ${km(SEUIL_KM)}`}
+          subtitle={aRenseigner > 0 ? `${aRenseigner} dernière${aRenseigner > 1 ? "s" : ""} réalisation${aRenseigner > 1 ? "s" : ""} à renseigner` : "dans le seuil d'alerte"}
           loading={planLoading}
           onClick={() => setOnglet("plan")}
         />
@@ -194,7 +216,7 @@ export function MaintenanceView() {
           value={onglet}
           onChange={setOnglet}
           tabs={[
-            { value: "plan", label: "Plan d'entretien", count: enRetard + aPrevoir || undefined },
+            { value: "plan", label: "Plan d'entretien", count: enRetard + aPrevoir + aRenseigner || undefined },
             { value: "reparations", label: "Réparations", count: reparations.length || undefined },
             { value: "alertes", label: "Alertes", count: nbAlertesCritiques || alertes.length || undefined },
           ]}
@@ -208,6 +230,7 @@ export function MaintenanceView() {
             camionOptions={camionOptions}
             onPlanifier={() => setPlanForm({ open: true, initial: null })}
             onRealiser={realiser}
+            onSaisirDerniere={saisirDerniere}
             onModifier={(l) => setPlanForm({ open: true, initial: l })}
             onSupprimer={(l) => setSuppression({ kind: "plan", item: l })}
           />
@@ -225,7 +248,7 @@ export function MaintenanceView() {
           />
         )}
         {onglet === "alertes" && (
-          <AlertesTab alertes={alertes} loading={alertesLoading} canEdit={canEdit} onVidange={vidangeDepuisAlerte} />
+          <AlertesTab alertes={alertes} loading={alertesLoading} canEdit={canEdit} onVidange={entretienDepuisAlerte} />
         )}
       </div>
 
@@ -249,6 +272,15 @@ export function MaintenanceView() {
         }}
         initialData={planForm.initial}
         camions={camions}
+      />
+
+      <DerniereRealisationModal
+        plan={saisieDerniere}
+        onClose={() => setSaisieDerniere(null)}
+        onSaved={() => {
+          setSaisieDerniere(null);
+          rafraichir();
+        }}
       />
 
       <MaintenanceDetailModal
@@ -275,8 +307,8 @@ export function MaintenanceView() {
             </>
           ) : suppression?.kind === "plan" ? (
             <>
-              L&apos;entretien {libelleType(suppression.item.type).toLowerCase()} prévu à {km(suppression.item.kilometrageCible)} pour{" "}
-              {suppression.item.camion?.immatriculation} ne sera plus suivi.
+              Le plan {libelleType(suppression.item.type).toLowerCase()} de {suppression.item.camion?.immatriculation} ne sera plus
+              suivi. Pour l&apos;interrompre en gardant l&apos;historique, préférez « Modifier » puis l&apos;état « Annulé ».
             </>
           ) : null
         }

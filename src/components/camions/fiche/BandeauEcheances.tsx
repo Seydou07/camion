@@ -1,7 +1,7 @@
 import { cn } from "@/lib/utils";
-import { date, echeance, km, nombre } from "@/lib/format";
+import { date, echeance, km } from "@/lib/format";
 import type { CamionBase } from "../types";
-import { echeancesAdministratives, vidangeInfo } from "../utils";
+import { echeancesAdministratives, libelleVidange, vidangeInfo } from "../utils";
 
 type Tone = "danger" | "warning" | "neutral";
 
@@ -27,7 +27,7 @@ function Tuile({ label, valeur, detail, tone }: { label: string; valeur: string;
   );
 }
 
-/** Bandeau des échéances : assurance, visite technique, carte grise, vidange. */
+/** Bandeau des échéances : assurance, visite technique, carte grise, vidange (plan d'entretien). */
 export function BandeauEcheances({ camion }: { camion: CamionBase }) {
   const admin = echeancesAdministratives(camion);
   const vidange = vidangeInfo(camion);
@@ -55,13 +55,21 @@ export function BandeauEcheances({ camion }: { camion: CamionBase }) {
         label="Vidange"
         tone={vidange.tone}
         valeur={
-          vidange.resteKm === null
+          vidange.statut === "non_planifiee"
             ? "Non planifiée"
-            : vidange.resteKm < 0
-              ? `Dépassée de ${nombre(-vidange.resteKm)} km`
-              : `Dans ${nombre(vidange.resteKm)} km`
+            : vidange.statut === "a_renseigner"
+              ? "À renseigner"
+              : libelleVidange(vidange).replace(/^./, (c) => c.toUpperCase())
         }
-        detail={vidange.prochaineKm !== null ? `à ${km(vidange.prochaineKm)}` : "fréquence à définir"}
+        detail={
+          vidange.statut === "non_planifiee"
+            ? "aucun plan de vidange"
+            : vidange.statut === "a_renseigner"
+              ? "dernière vidange inconnue"
+              : [vidange.prochaineKm !== null ? `à ${km(vidange.prochaineKm)}` : null, vidange.dateLimite ? `le ${date(vidange.dateLimite)}` : null]
+                  .filter(Boolean)
+                  .join(" ou ")
+        }
       />
     </div>
   );

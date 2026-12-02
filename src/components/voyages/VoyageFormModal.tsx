@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import {
   Button,
+  Checkbox,
   DetailList,
   Input,
   Modal,
@@ -14,6 +15,9 @@ import {
   type SelectOption,
 } from "@/components/ui";
 import { api } from "@/lib/api-client";
+import { ChecklistControle } from "@/components/inspections/ChecklistControle";
+import { SignalementsOuvertsCamion } from "@/components/inspections/InspectionResume";
+import { bilanSaisie, saisieVierge, versPayload } from "@/lib/inspection";
 import { dateHeure, fcfa, km, toDateTimeLocal } from "@/lib/format";
 import { CAMION_STATUTS, CHAUFFEUR_STATUTS, TYPES_CARBURANT, nomComplet, statusOf } from "@/lib/labels";
 import { useCamions, useChauffeurs } from "./hooks";
@@ -60,6 +64,17 @@ export function VoyageFormModal({ onClose, onCreated, voyages, camionInitial }: 
   const [typeCarburant, setTypeCarburant] = useState("");
   const [prevision, setPrevision] = useState("");
   const [observations, setObservations] = useState("");
+
+  // Étape 2 : contrôle au départ (check-list).
+  const [etape, setEtape] = useState<"saisie" | "controle">("saisie");
+  const [controle, setControle] = useState(saisieVierge);
+  const [notesControle, setNotesControle] = useState("");
+  const [tentativeControle, setTentativeControle] = useState(false);
+  const [partirMalgre, setPartirMalgre] = useState(false);
+  const [immobiliser, setImmobiliser] = useState(false);
+  const [enregistrementSeul, setEnregistrementSeul] = useState(false);
+  const bilanControle = bilanSaisie(controle);
+  const critiques = bilanControle.critiques;
 
   // Limite des dates futures, figée à l'ouverture (rendu pur).
   const [limiteFutur] = useState(() => Date.now() + 60 * 60 * 1000);
@@ -207,11 +222,48 @@ export function VoyageFormModal({ onClose, onCreated, voyages, camionInitial }: 
 
   const ecartKm = camion && Number.isFinite(kmSaisi) ? kmSaisi - camion.kilometrageActuel : 0;
 
-  const onSubmit = async (event: React.FormEvent) => {
+  const versControle = (event: React.FormEvent) => {
     event.preventDefault();
     setTentative(true);
     setErreurServeur(null);
     if (Object.keys(erreurs).length > 0) return;
+    setEtape("controle");
+  };
+
+  /** Défaut critique : le camion ne part pas, le contrôle et ses défauts sont quand même enregistrés. */
+  const nePasPartir = async () => {
+    setTentativeControle(true);
+    if (!bilanControle.complet) return;
+    setEnregistrementSeul(true);
+    setErreurServeur(null);
+    try {
+      await api.post("/api/inspections", {
+        camionId: Number(camionId),
+        chauffeurId: chauffeurId ? Number(chauffeurId) : (camion?.chauffeurId ?? null),
+        type: "depart",
+        kilometrage: kmSaisi,
+        date: new Date(dateDebut).toISOString(),
+        immobiliser,
+        ...versPayload(controle, notesControle),
+      });
+      toast.success(
+        "Départ annulé, contrôle enregistré",
+        `${bilanControle.defauts.length} défaut(s) signalé(s)${immobiliser ? ", camion immobilisé" : ""}.`
+      );
+      onClose();
+    } catch (error) {
+      setErreurServeur(messageErreur(error, "Le contrôle n'a pas pu être enregistré."));
+    } finally {
+      setEnregistrementSeul(false);
+    }
+  };
+
+  const onSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    setTentativeControle(true);
+    setErreurServeur(null);
+    if (!bilanControle.complet) return;
+    if (critiques.length > 0 && !partirMalgre) return;
 
     setSubmitting(true);
     try {
@@ -225,8 +277,14 @@ export function VoyageFormModal({ onClose, onCreated, voyages, camionInitial }: 
         typeCarburant: typeCarburant || null,
         montantPrevisionCarburant: Number.isFinite(previsionSaisie) ? previsionSaisie : 0,
         observations: observations.trim() || null,
+        inspectionDepart: versPayload(controle, notesControle),
+        departMalgreDefautCritique: critiques.length > 0 && partirMalgre,
       });
-      toast.success(`Voyage ${voyage.numeroVoyage} démarré`, `${camion?.immatriculation ?? ""} vers ${voyage.destination}`);
+      const nbDefauts = bilanControle.defauts.length;
+      toast.success(
+        `Voyage ${voyage.numeroVoyage} démarré`,
+        `${camion?.immatriculation ?? ""} vers ${voyage.destination}${nbDefauts > 0 ? ` · ${nbDefauts} défaut(s) signalé(s)` : " · contrôle conforme"}`
+      );
       onCreated(voyage);
     } catch (error) {
       setErreurServeur(messageErreur(error, "Le voyage n'a pas pu être démarré."));
@@ -244,22 +302,89 @@ export function VoyageFormModal({ onClose, onCreated, voyages, camionInitial }: 
     <Modal
       isOpen
       onClose={onClose}
-      preventClose={submitting}
+      preventClose={submitting || enregistrementSeul}
       size="lg"
       title="Nouveau voyage"
-      description="Le camion passe en voyage dès l'enregistrement. Les frais réels seront saisis à la clôture."
+      description={
+        etape === "saisie"
+          ? "Étape 1 sur 2 : véhicule, équipage et mission."
+          : `Étape 2 sur 2 : contrôle au départ${camion ? ` de ${camion.immatriculation}` : ""}.`
+      }
       footer={
-        <>
-          <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
-            Annuler
-          </Button>
-          <Button type="submit" form={FORM_ID} loading={submitting}>
-            Démarrer le voyage
-          </Button>
-        </>
+        etape === "saisie" ? (
+          <>
+            <Button type="button" variant="secondary" onClick={onClose}>
+              Annuler
+            </Button>
+            <Button type="submit" form={FORM_ID}>
+              Continuer vers le contrôle
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button type="button" variant="secondary" onClick={() => setEtape("saisie")} disabled={submitting || enregistrementSeul}>
+              Retour
+            </Button>
+            <Button
+              type="submit"
+              form={FORM_ID}
+              loading={submitting}
+              disabled={enregistrementSeul || (critiques.length > 0 && !partirMalgre)}
+            >
+              Démarrer le voyage
+            </Button>
+          </>
+        )
       }
     >
-      <form id={FORM_ID} onSubmit={onSubmit} noValidate className="space-y-6">
+      {etape === "controle" ? (
+        <form id={FORM_ID} onSubmit={onSubmit} noValidate className="space-y-5">
+          {erreurServeur && <Notice tone="danger" title="Enregistrement impossible">{erreurServeur}</Notice>}
+          {camion && <SignalementsOuvertsCamion camionId={camion.id} />}
+          <p className="text-[13px] text-slate-600 dark:text-slate-400">
+            Faites le tour du camion avec le chauffeur. Chaque défaut devient un signalement suivi jusqu&apos;à sa réparation.
+          </p>
+          <ChecklistControle value={controle} onChange={setControle} montrerManquants={tentativeControle} disabled={submitting} />
+          {tentativeControle && !bilanControle.complet && (
+            <p className="text-xs text-red-600 dark:text-red-400">
+              {bilanControle.total - bilanControle.renseignes} point(s) non renseigné(s) : marquez-les OK, Défaut ou N/A.
+            </p>
+          )}
+          <Textarea
+            label="Remarques du contrôle"
+            placeholder="Observations générales (facultatif)"
+            value={notesControle}
+            onChange={(e) => setNotesControle(e.target.value)}
+            rows={2}
+            maxLength={2000}
+          />
+          {critiques.length > 0 && (
+            <Notice tone="danger" title={`Défaut critique : ${critiques.map((c) => c.libelle).join(", ")}`}>
+              <div className="space-y-3">
+                <p>Le camion ne devrait pas partir dans cet état. Vous pouvez annuler le départ : le contrôle et les défauts seront enregistrés.</p>
+                <Checkbox
+                  checked={immobiliser}
+                  onChange={(e) => setImmobiliser(e.target.checked)}
+                  label="Immobiliser le camion"
+                  description="Son statut passe à « En panne » jusqu'à la réparation."
+                />
+                <Button type="button" size="sm" variant="danger" onClick={nePasPartir} loading={enregistrementSeul} disabled={submitting}>
+                  Ne pas partir et enregistrer le contrôle
+                </Button>
+                <div className="border-t border-red-200 pt-3 dark:border-red-900">
+                  <Checkbox
+                    checked={partirMalgre}
+                    onChange={(e) => setPartirMalgre(e.target.checked)}
+                    label="Partir malgré le défaut critique"
+                    description="Le départ sera tracé comme confirmé malgré le défaut."
+                  />
+                </div>
+              </div>
+            </Notice>
+          )}
+        </form>
+      ) : (
+      <form id={FORM_ID} onSubmit={versControle} noValidate className="space-y-6">
         {erreurServeur && <Notice tone="danger" title="Enregistrement impossible">{erreurServeur}</Notice>}
 
         <Section title="Véhicule et équipage">
@@ -399,6 +524,7 @@ export function VoyageFormModal({ onClose, onCreated, voyages, camionInitial }: 
           </Section>
         )}
       </form>
+      )}
     </Modal>
   );
 }

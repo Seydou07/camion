@@ -5,6 +5,7 @@ import {
   Fuel,
   History,
   LayoutDashboard,
+  TriangleAlert,
   Route,
   Settings,
   Truck,
@@ -50,6 +51,7 @@ export const NAVIGATION: NavGroup[] = [
     label: "Flotte",
     items: [
       { label: "Camions", href: "/camions", icon: Truck },
+      { label: "Signalements", href: "/signalements", icon: TriangleAlert },
       { label: "Maintenance", href: "/maintenance", icon: Wrench },
       { label: "Stock pièces", href: "/stock", icon: Boxes },
     ],

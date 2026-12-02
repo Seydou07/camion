@@ -3,17 +3,18 @@
 import { useState } from "react";
 import Link from "next/link";
 import useSWR from "swr";
-import { Wrench } from "lucide-react";
+import { CheckCircle2, History, Wrench } from "lucide-react";
 import { Button, DataTable, Pagination, TableCard, usePagination, useToast, type Column } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import MaintenanceFormModal from "@/components/maintenance/MaintenanceFormModal";
-import type { CarteCarburantLite } from "@/components/maintenance/types";
+import { DerniereRealisationModal, type PlanARenseigner } from "@/components/maintenance/DerniereRealisationModal";
+import { enrichirPlan, estTerminee, libelleIntervalle, libelleReste, trierPlan, type PlanLigne } from "@/components/maintenance/plan-utils";
+import type { CarteCarburantLite, MaintenancePlanifiee, ReparationPrefill } from "@/components/maintenance/types";
 import { fetcher } from "@/lib/fetcher";
 import { cn } from "@/lib/utils";
-import { dateCourte, echeance, fcfa, km, nombre, toneEcheance } from "@/lib/format";
+import { dateCourte, fcfa, km } from "@/lib/format";
 import { MAINTENANCE_STATUTS, TYPES_REPARATION, humanize } from "@/lib/labels";
-import { toneText } from "../cells";
-import type { CamionDetail, MaintenancePlanifiee, Reparation } from "../types";
+import type { CamionDetail, Reparation } from "../types";
 import { REPARATION_STATUTS_API } from "../utils";
 
 interface Props {
@@ -42,65 +43,122 @@ function TitreCarte({ titre, description, action }: { titre: string; description
 export function OngletMaintenance({ camion, reparations, chargement, erreur, canEdit, onChange }: Props) {
   const toast = useToast();
   const [saisieOuverte, setSaisieOuverte] = useState(false);
+  const [prefill, setPrefill] = useState<ReparationPrefill>({ camionId: camion.id, kilometrage: camion.kilometrageActuel });
+  const [saisieDerniere, setSaisieDerniere] = useState<PlanARenseigner | null>(null);
 
   const plans = useSWR<MaintenancePlanifiee[]>(`/api/maintenances-planifiees?camionId=${camion.id}`, fetcher);
   const cartes = useSWR<CarteCarburantLite[]>(saisieOuverte ? "/api/cartes-carburant" : null, fetcher);
 
-  const planListe = Array.isArray(plans.data) ? plans.data : [];
+  // Plans actifs d'abord (par urgence), puis l'historique des cycles réalisés.
+  const planListe = (Array.isArray(plans.data) ? plans.data : []).map(enrichirPlan).sort(trierPlan);
+
+  const ouvrirIntervention = (p?: PlanLigne) => {
+    setPrefill(
+      p
+        ? {
+            camionId: camion.id,
+            type: p.type,
+            kilometrage: camion.kilometrageActuel,
+            description: `${typeLabel(p.type)} planifiée${p.description ? ` : ${p.description.split("\n")[0]}` : ""}`,
+            maintenancePlanifieeId: p.id,
+          }
+        : { camionId: camion.id, kilometrage: camion.kilometrageActuel }
+    );
+    setSaisieOuverte(true);
+  };
   const { pageItems, paginationProps } = usePagination(reparations, 10);
 
-  const colonnesPlan: Column<MaintenancePlanifiee>[] = [
+  const colonnesPlan: Column<PlanLigne>[] = [
     {
       key: "type",
       header: "Entretien",
       render: (m) => (
-        <div className="min-w-0">
+        <div className="min-w-0 max-w-[14rem]">
           <p className="font-medium text-slate-900 dark:text-slate-100">{typeLabel(m.type)}</p>
-          {m.description && <p className="truncate text-xs text-slate-500 dark:text-slate-400">{m.description}</p>}
+          <p className="truncate text-xs text-slate-500 dark:text-slate-400">
+            {estTerminee(m.urgence)
+              ? (m.description ?? "").split("\n").find((l) => l.startsWith("Réalisé le ")) ?? "Clôturé"
+              : (libelleIntervalle(m) ?? m.description ?? "Ponctuel")}
+          </p>
         </div>
       ),
     },
     {
-      key: "cible",
-      header: "Échéance (km)",
+      key: "derniere",
+      header: "Dernière réalisation",
+      hideBelow: "md",
+      render: (m) =>
+        m.echeance?.jamaisRealise ? (
+          <span className="text-slate-400">Non renseignée</span>
+        ) : (
+          <span className="inline-flex flex-col leading-tight">
+            <span className="tabular whitespace-nowrap">{m.kilometrageDernier > 0 ? km(m.kilometrageDernier) : "—"}</span>
+            {m.derniereDate && <span className="text-xs text-slate-500 dark:text-slate-400">le {dateCourte(m.derniereDate)}</span>}
+          </span>
+        ),
+    },
+    {
+      key: "echeance",
+      header: "Échéance",
       align: "right",
       render: (m) => {
-        const reste = m.kilometrageCible - camion.kilometrageActuel;
-        const tone = m.statut === "realise" ? "neutral" : reste < 0 ? "danger" : reste < 1000 ? "warning" : "neutral";
+        if (estTerminee(m.urgence)) return <span className="text-slate-400">—</span>;
+        const tone =
+          m.urgence === "en_retard"
+            ? "text-red-700 dark:text-red-400"
+            : m.urgence === "bientot" || m.urgence === "a_renseigner"
+              ? "text-amber-700 dark:text-amber-400"
+              : "text-slate-500 dark:text-slate-400";
         return (
           <span className="tabular inline-flex flex-col items-end leading-tight">
-            <span className="whitespace-nowrap">{km(m.kilometrageCible)}</span>
-            {m.statut !== "realise" && (
-              <span className={cn("text-xs", toneText[tone])}>
-                {reste < 0 ? `dépassé de ${nombre(-reste)} km` : `dans ${nombre(reste)} km`}
+            {m.urgence !== "a_renseigner" && (
+              <span className="whitespace-nowrap">
+                {[m.echeance?.kilometrageCible ? km(m.echeance.kilometrageCible) : null, m.dateLimite ? dateCourte(m.dateLimite) : null]
+                  .filter(Boolean)
+                  .join(" ou ")}
               </span>
             )}
+            <span className={cn("whitespace-nowrap text-xs", tone)}>
+              {m.urgence === "a_renseigner" ? "À renseigner" : libelleReste(m)}
+            </span>
           </span>
         );
       },
     },
     {
-      key: "date",
-      header: "Date limite",
-      hideBelow: "sm",
-      render: (m) =>
-        m.dateLimite ? (
-          <span className="inline-flex flex-col leading-tight">
-            <span className="whitespace-nowrap">{dateCourte(m.dateLimite)}</span>
-            {m.statut !== "realise" && (
-              <span className={cn("text-xs", toneText[toneEcheance(m.dateLimite)])}>{echeance(m.dateLimite)}</span>
-            )}
-          </span>
-        ) : (
-          <span className="text-slate-400">—</span>
-        ),
-    },
-    {
       key: "statut",
       header: "Statut",
-      render: (m) => <StatusBadge map={MAINTENANCE_STATUTS} value={m.statut} />,
+      hideBelow: "sm",
+      render: (m) => <StatusBadge map={MAINTENANCE_STATUTS} value={m.urgence} />,
     },
   ];
+
+  if (canEdit) {
+    colonnesPlan.push({
+      key: "actions",
+      header: <span className="sr-only">Actions</span>,
+      align: "right",
+      render: (m) =>
+        estTerminee(m.urgence) ? null : m.urgence === "a_renseigner" ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            icon={<History />}
+            onClick={() =>
+              setSaisieDerniere({ ...m, immatriculation: camion.immatriculation, kilometrageActuel: camion.kilometrageActuel })
+            }
+          >
+            Saisir
+          </Button>
+        ) : (
+          <Button type="button" variant="ghost" size="sm" icon={<CheckCircle2 />} onClick={() => ouvrirIntervention(m)}>
+            <span className="hidden md:inline">Marquer réalisée</span>
+            <span className="md:hidden">Réalisée</span>
+          </Button>
+        ),
+    });
+  }
 
   const colonnesReparation: Column<Reparation>[] = [
     {
@@ -146,8 +204,8 @@ export function OngletMaintenance({ camion, reparations, chargement, erreur, can
     <div className="space-y-6">
       <TableCard>
         <TitreCarte
-          titre="Entretien planifié"
-          description="Échéances au kilométrage ou à date"
+          titre="Plan d'entretien"
+          description="Échéance au premier terme atteint : kilomètres ou jours"
           action={
             <Link href="/maintenance" className="shrink-0 text-[13px] font-medium text-brand-700 hover:underline dark:text-brand-300">
               Gérer le plan d&apos;entretien
@@ -158,6 +216,8 @@ export function OngletMaintenance({ camion, reparations, chargement, erreur, can
           columns={colonnesPlan}
           data={planListe}
           loading={plans.isLoading}
+          rowKey={(m) => m.id}
+          rowClassName={(m) => (estTerminee(m.urgence) ? "opacity-70" : m.urgence === "en_retard" ? "bg-red-50/40 dark:bg-red-950/10" : "")}
           emptyMessage={plans.error ? "Plan d'entretien indisponible" : "Aucun entretien planifié"}
           emptyDescription={plans.error instanceof Error ? plans.error.message : undefined}
         />
@@ -169,7 +229,7 @@ export function OngletMaintenance({ camion, reparations, chargement, erreur, can
           description={`${reparations.length} intervention${reparations.length > 1 ? "s" : ""} enregistrée${reparations.length > 1 ? "s" : ""}`}
           action={
             canEdit ? (
-              <Button type="button" variant="secondary" icon={<Wrench className="size-4" />} onClick={() => setSaisieOuverte(true)}>
+              <Button type="button" variant="secondary" icon={<Wrench className="size-4" />} onClick={() => ouvrirIntervention()}>
                 Enregistrer une intervention
               </Button>
             ) : undefined
@@ -194,9 +254,19 @@ export function OngletMaintenance({ camion, reparations, chargement, erreur, can
           void plans.mutate();
           onChange();
         }}
-        prefill={{ camionId: camion.id, kilometrage: camion.kilometrageActuel }}
+        prefill={prefill}
         camions={[camion]}
         cartesCarburant={Array.isArray(cartes.data) ? cartes.data : []}
+      />
+
+      <DerniereRealisationModal
+        plan={saisieDerniere}
+        onClose={() => setSaisieDerniere(null)}
+        onSaved={() => {
+          setSaisieDerniere(null);
+          void plans.mutate();
+          onChange();
+        }}
       />
     </div>
   );

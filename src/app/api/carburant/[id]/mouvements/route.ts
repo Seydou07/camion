@@ -4,10 +4,18 @@ import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
 import {
   avancerKilometrage,
+  debiterCarteCarburant,
   recalculerBudgetCamion,
   recalculerTotauxCarburant,
   validateBudgetCamion,
 } from "@/lib/budget-server";
+import {
+  alertesMouvement,
+  commentaireAvecJustification,
+  lireSeuils,
+  resoudreSaisiePlein,
+} from "@/lib/controles-carburant";
+import { TYPES_PLEIN } from "@/lib/consommation";
 import { formatMontant } from "@/lib/format";
 import {
   ApiError,
@@ -15,6 +23,7 @@ import {
   handleApiError,
   optDate,
   optEnum,
+  optId,
   optInt,
   optNumber,
   optString,
@@ -48,27 +57,56 @@ export async function POST(
 
     const body = await readJsonObject(request);
     const typeOperation = optEnum(body.typeOperation, TYPES_MOUVEMENT, "Type d'opération");
-    if (!typeOperation || body.montant === undefined) {
+    if (!typeOperation) {
       return NextResponse.json(
-        { error: "typeOperation et montant sont requis" },
+        { error: "typeOperation est requis" },
         { status: 400 }
       );
     }
 
-    // AJUSTEMENT : correction signée (≠ 0, bornée) ; autres types : montant ≥ 0.
-    const montantFloat =
-      typeOperation === "AJUSTEMENT"
-        ? reqNumber(body.montant, "Montant", { min: -MONTANT_MAX, max: MONTANT_MAX })
-        : reqNumber(body.montant, "Montant", { min: 0, max: MONTANT_MAX });
+    const estPlein = (TYPES_PLEIN as readonly string[]).includes(typeOperation);
+    const seuils = await lireSeuils();
+
+    // Plein (dépense, complément) : litres / prix au litre / montant, deux suffisent.
+    // AJUSTEMENT : correction signée (≠ 0, bornée) ; PREVISION : montant ≥ 0.
+    let montantFloat: number;
+    let litres: number | null;
+    let prixLitre: number | null;
+    if (estPlein) {
+      const plein = resoudreSaisiePlein(body, seuils);
+      if (plein.montant === null) {
+        throw new ApiError("Montant requis (ou litres et prix au litre)");
+      }
+      if (typeOperation === "DEPENSE" && plein.litres === null) {
+        throw new ApiError("Indiquez les litres ou le prix au litre : la consommation se calcule à partir des litres.");
+      }
+      montantFloat = plein.montant;
+      litres = plein.litres;
+      prixLitre = plein.prixLitre;
+    } else {
+      montantFloat =
+        typeOperation === "AJUSTEMENT"
+          ? reqNumber(body.montant, "Montant", { min: -MONTANT_MAX, max: MONTANT_MAX })
+          : reqNumber(body.montant, "Montant", { min: 0, max: MONTANT_MAX });
+      litres = optNumber(body.litres, "Litres", { min: 0, max: 100000 });
+      prixLitre = optNumber(body.prixLitre, "Prix du litre", { min: 0, max: 100000 });
+    }
     if (typeOperation === "AJUSTEMENT" && montantFloat === 0) {
       throw new ApiError("Un ajustement doit avoir un montant non nul");
     }
     const montantRecuDefaut = Math.abs(montantFloat);
-    const kilometrage = optInt(body.kilometrage, "Kilométrage", { min: 0 });
-    const litres = optNumber(body.litres, "Litres", { min: 0, max: 100000 });
-    const prixLitre = optNumber(body.prixLitre, "Prix du litre", { min: 0, max: 100000 });
+    const kmSaisi = optInt(body.kilometrage, "Kilométrage", { min: 0 });
+    const kilometrage = kmSaisi && kmSaisi > 0 ? kmSaisi : null;
+    const pleinComplet = body.pleinComplet !== false && body.pleinComplet !== "false";
+    const carteCarburantId = estPlein ? optId(body.carteCarburantId, "Carte carburant") : null;
+    const chauffeurSaisi = estPlein ? optId(body.chauffeurId, "Chauffeur") : null;
     const dateOperation = optDate(body.dateOperation, "Date de l'opération") ?? new Date();
-    const commentaire = optString(body.commentaire, 2000);
+    const commentaire = commentaireAvecJustification(
+      typeOperation,
+      kilometrage,
+      optString(body.justificationCompteur, 300),
+      optString(body.commentaire, 2000)
+    );
 
     // Reçus : uniquement des fichiers téléversés via l'application (pas d'URL arbitraire).
     type Recu = {
@@ -129,9 +167,21 @@ export async function POST(
     const { mouvement, camionId, immatriculation } = await prisma.$transaction(async (tx) => {
       const dossier = await tx.carburant.findUnique({
         where: { id: carburantId },
-        include: { camion: { select: { immatriculation: true } } },
+        include: {
+          camion: { select: { immatriculation: true, chauffeurId: true } },
+          voyage: { select: { chauffeurId: true } },
+        },
       });
       if (!dossier) throw new ApiError("Dossier introuvable", 404);
+
+      // Chauffeur présent au plein : saisi, sinon celui du voyage, du dossier ou le titulaire du camion.
+      if (chauffeurSaisi) {
+        const ch = await tx.chauffeur.findUnique({ where: { id: chauffeurSaisi }, select: { id: true } });
+        if (!ch) throw new ApiError("Chauffeur introuvable", 404);
+      }
+      const chauffeurId = estPlein
+        ? chauffeurSaisi ?? dossier.voyage?.chauffeurId ?? dossier.chauffeurId ?? dossier.camion?.chauffeurId ?? null
+        : null;
 
       // Les prévisions ne consomment pas le budget : seules les opérations réelles sont contrôlées.
       if (typeOperation !== "PREVISION" && montantFloat > 0) {
@@ -149,6 +199,9 @@ export async function POST(
           kilometrage,
           litres,
           prixLitre,
+          pleinComplet,
+          carteCarburantId,
+          chauffeurId,
           commentaire,
           dateOperation,
           utilisateurId: auth.userId,
@@ -157,9 +210,19 @@ export async function POST(
         include: { recus: true },
       });
 
+      // Paiement par carte carburant : débit atomique (refusé si solde insuffisant).
+      if (carteCarburantId && montantFloat > 0) {
+        await debiterCarteCarburant(carteCarburantId, montantFloat, tx);
+      }
+
       // Totaux recalculés depuis les mouvements (source de vérité), dans la transaction.
       await recalculerTotauxCarburant(carburantId, tx);
-      await avancerKilometrage(dossier.camionId, kilometrage, tx);
+      await avancerKilometrage(dossier.camionId, kilometrage, tx, {
+        source: "carburant",
+        sourceId: created.id,
+        date: dateOperation,
+        utilisateurId: auth.userId,
+      });
       await recalculerBudgetCamion(dossier.camionId, tx);
 
       return {
@@ -176,8 +239,20 @@ export async function POST(
       `${LIBELLES[typeOperation]} carburant de ${formatMontant(montantFloat)} (camion ${immatriculation}, #${camionId})`,
       auth.userId
     );
+    if (carteCarburantId && montantFloat > 0) {
+      await logHistory(
+        "update",
+        "carte-carburant",
+        carteCarburantId,
+        `Débit de ${formatMontant(montantFloat)} : plein #${mouvement.id} (camion ${immatriculation})`,
+        auth.userId
+      );
+    }
 
-    return NextResponse.json(await signerUrlsStockage(mouvement), { status: 201 });
+    // Contrôles anti-fraude recalculés pour ce plein (réservoir, double plein, compteur, prix…).
+    const alertes = estPlein ? await alertesMouvement(camionId, mouvement.id) : [];
+
+    return NextResponse.json({ ...(await signerUrlsStockage(mouvement)), alertes }, { status: 201 });
   } catch (error) {
     return handleApiError(error, "POST /api/carburant/[id]/mouvements", "Erreur lors de l'ajout du mouvement");
   }

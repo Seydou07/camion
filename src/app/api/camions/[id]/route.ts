@@ -9,11 +9,22 @@ import {
   optInt,
   parseId,
   readJsonObject,
+  optString,
   requireAuth,
   requireWrite,
 } from "@/lib/api";
 import { lireChampsCamion } from "@/lib/camion-input";
 import { recalculerBudgetCamion } from "@/lib/budget-server";
+import { corrigerCompteur, enregistrerReleve } from "@/lib/compteur";
+import { changerTitulaireCamion } from "@/lib/affectations";
+import {
+  calculerEcheance,
+  chargerSeuilsMaintenance,
+  enregistrerPlanVidange,
+  estPlanActif,
+  resumePlan,
+} from "@/lib/maintenance";
+import { aDesChampsVidange, lirePlanVidange } from "../vidange-input";
 
 export const dynamic = "force-dynamic";
 
@@ -59,6 +70,16 @@ export async function GET(
         { status: 404 }
       );
     }
+
+    const seuils = await chargerSeuilsMaintenance(prisma);
+    const maintenancesPlanifiees = camion.maintenancesPlanifiees.map((m) => ({
+      ...m,
+      echeance: calculerEcheance(m, camion.kilometrageActuel, seuils, now),
+    }));
+    const planVidangeRow = [...camion.maintenancesPlanifiees]
+      .filter((m) => m.type === "vidange" && estPlanActif(m.statut))
+      .sort((a, b) => b.id - a.id)[0];
+    const planVidange = planVidangeRow ? resumePlan(planVidangeRow, camion.kilometrageActuel, seuils, now) : null;
 
     const [
       recentCarburants,
@@ -151,6 +172,8 @@ export async function GET(
     return NextResponse.json(
       await signerUrlsStockage({
       ...camion,
+      maintenancesPlanifiees,
+      planVidange,
       recentCarburants,
       recentReparations: camion.reparations,
       counts: {
@@ -194,25 +217,27 @@ export async function PUT(
 
     // Mise à jour partielle : seuls les champs envoyés sont modifiés (liste blanche).
     const data = lireChampsCamion(body, true);
+    // La vidange est portée par le plan d'entretien (enregistrerPlanVidange synchronise le camion).
+    delete data.frequenceVidange;
+    const vidange = lirePlanVidange(body);
 
     const existant = await prisma.camion.findUnique({
       where: { id: camionId },
-      select: { kilometrageActuel: true, dotationAnnuelle: true },
+      select: { kilometrageActuel: true, dotationAnnuelle: true, chauffeurId: true },
     });
     if (!existant) {
       return NextResponse.json({ error: "Camion non trouvé" }, { status: 404 });
     }
 
+    // Le compteur passe par l'historique des relevés : jamais d'écriture directe.
     const km = optInt(body.kilometrageActuel, "Kilométrage", { min: 0 });
-    if (km !== null && km !== existant.kilometrageActuel) {
-      // Un compteur ne recule pas : correction à la baisse réservée à l'administrateur.
-      if (km < existant.kilometrageActuel && auth.role !== "admin") {
-        throw new ApiError(
-          `Le kilométrage ne peut pas diminuer (actuel : ${existant.kilometrageActuel} km). Correction réservée à l'administrateur.`
-        );
-      }
-      data.kilometrageActuel = km;
+    const changeKm = km !== null && km !== existant.kilometrageActuel;
+    if (changeKm && km < existant.kilometrageActuel && auth.role !== "admin") {
+      throw new ApiError(
+        `Le kilométrage ne peut pas diminuer (actuel : ${existant.kilometrageActuel.toLocaleString("fr-FR")} km). Correction réservée à l'administrateur.`
+      );
     }
+    const motifCorrection = optString(body.motifCorrection, 500);
 
     const changeChauffeur = body.chauffeurId !== undefined;
     const cid = changeChauffeur ? optId(body.chauffeurId, "Chauffeur") : null;
@@ -231,19 +256,44 @@ export async function PUT(
         data.chauffeurId = cid;
       }
 
-      const updated = await tx.camion.update({ where: { id: camionId }, data });
+      await tx.camion.update({ where: { id: camionId }, data });
 
-      if (km !== null) {
-        await tx.maintenancePlanifiee.updateMany({
-          where: { camionId, statut: "planifie", kilometrageCible: { lte: km } },
-          data: { statut: "en_retard" },
-        });
+      if (changeChauffeur && cid !== existant.chauffeurId) {
+        await changerTitulaireCamion(tx, camionId, cid, auth.userId);
       }
+
+      if (changeKm) {
+        if (km < existant.kilometrageActuel) {
+          await corrigerCompteur(
+            tx,
+            camionId,
+            km,
+            auth.userId,
+            motifCorrection || "Correction depuis la fiche camion"
+          );
+        } else {
+          await enregistrerReleve(tx, {
+            camionId,
+            kilometrage: km,
+            source: "manuel",
+            utilisateurId: auth.userId,
+            commentaire: "Saisi depuis la fiche camion",
+          });
+        }
+      }
+
+      if (aDesChampsVidange(vidange)) {
+        const apres = await tx.camion.findUniqueOrThrow({ where: { id: camionId }, select: { kilometrageActuel: true } });
+        if (vidange.kilometrageDernier != null && vidange.kilometrageDernier > apres.kilometrageActuel) {
+          throw new ApiError("La dernière vidange ne peut pas dépasser le compteur du camion");
+        }
+        await enregistrerPlanVidange(tx, camionId, vidange, apres.kilometrageActuel);
+      }
+
       if (data.dotationAnnuelle !== undefined) {
         await recalculerBudgetCamion(camionId, tx);
-        return tx.camion.findUniqueOrThrow({ where: { id: camionId } });
       }
-      return updated;
+      return tx.camion.findUniqueOrThrow({ where: { id: camionId } });
     });
 
     await logHistory("update", "camion", camionId, `Modification du camion ${camion.immatriculation}`, auth.userId);

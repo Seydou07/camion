@@ -1,6 +1,8 @@
 "use client";
 
 import Link from "next/link";
+import { useParams } from "next/navigation";
+import { JournalCarburant } from "@/components/carburant/JournalCarburant";
 import { DataTable, Pagination, SummaryRow, TableCard, usePagination, type Column } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
 import { dateCourte, fcfa, litres } from "@/lib/format";
@@ -21,6 +23,9 @@ function litresDossier(d: DossierCarburant): number | null {
 
 export function OngletCarburant({ dossiers, chargement, erreur }: Props) {
   const { pageItems, paginationProps } = usePagination(dossiers, 10);
+  // Camion de la page /camions/[id] (à défaut, celui des dossiers).
+  const params = useParams<{ id?: string }>();
+  const camionId = Number(params?.id) || dossiers[0]?.camionId || null;
 
   const totaux = dossiers.reduce(
     (acc, d) => {
@@ -86,34 +91,47 @@ export function OngletCarburant({ dossiers, chargement, erreur }: Props) {
   ];
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-      <TableCard className="lg:col-span-2">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+    <div className="space-y-6">
+      {camionId && (
+        <section className="space-y-3">
           <div>
-            <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">Dossiers carburant</h2>
-            <p className="text-[13px] text-slate-500 dark:text-slate-400">Prévisions, compléments et dépenses par voyage</p>
+            <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">Journal carburant</h2>
+            <p className="text-[13px] text-slate-500 dark:text-slate-400">
+              Chaque plein, la consommation de plein complet à plein complet et les alertes de contrôle
+            </p>
           </div>
-          <Link href="/carburant" className="shrink-0 text-[13px] font-medium text-brand-700 hover:underline dark:text-brand-300">
-            Module Carburant
-          </Link>
-        </div>
-        <DataTable
-          columns={columns}
-          data={pageItems}
-          loading={chargement}
-          emptyMessage={erreur ? "Dossiers indisponibles" : "Aucun dossier carburant"}
-          emptyDescription={erreur}
-        />
-        {dossiers.length > 10 && <Pagination {...paginationProps} />}
-      </TableCard>
+          <JournalCarburant camionId={camionId} />
+        </section>
+      )}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <TableCard className="lg:col-span-2">
+          <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-3 dark:border-slate-800">
+            <div>
+              <h2 className="text-[15px] font-semibold text-slate-900 dark:text-slate-100">Dossiers carburant</h2>
+              <p className="text-[13px] text-slate-500 dark:text-slate-400">Prévisions, compléments et dépenses par voyage</p>
+            </div>
+            <Link href="/carburant" className="shrink-0 text-[13px] font-medium text-brand-700 hover:underline dark:text-brand-300">
+              Module Carburant
+            </Link>
+          </div>
+          <DataTable
+            columns={columns}
+            data={pageItems}
+            loading={chargement}
+            emptyMessage={erreur ? "Dossiers indisponibles" : "Aucun dossier carburant"}
+            emptyDescription={erreur}
+          />
+          {dossiers.length > 10 && <Pagination {...paginationProps} />}
+        </TableCard>
 
-      <div className="h-fit rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
-        <h2 className="mb-2 text-[15px] font-semibold text-slate-900 dark:text-slate-100">Cumul</h2>
-        <SummaryRow label="Dossiers" value={dossiers.length} />
-        <SummaryRow label="Prévisions" value={fcfa(totaux.prevision)} />
-        <SummaryRow label="Compléments" value={fcfa(totaux.complements)} />
-        <SummaryRow label="Litres achetés" value={litres(totaux.litres || null)} />
-        <SummaryRow label="Dépenses" value={fcfa(totaux.depenses)} emphasis />
+        <div className="h-fit rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 sm:p-5">
+          <h2 className="mb-2 text-[15px] font-semibold text-slate-900 dark:text-slate-100">Cumul</h2>
+          <SummaryRow label="Dossiers" value={dossiers.length} />
+          <SummaryRow label="Prévisions" value={fcfa(totaux.prevision)} />
+          <SummaryRow label="Compléments" value={fcfa(totaux.complements)} />
+          <SummaryRow label="Litres achetés" value={litres(totaux.litres || null)} />
+          <SummaryRow label="Dépenses" value={fcfa(totaux.depenses)} emphasis />
+        </div>
       </div>
     </div>
   );

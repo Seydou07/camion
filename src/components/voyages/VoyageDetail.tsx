@@ -28,6 +28,7 @@ import { dateHeure, duree, fcfa, km, litres, nombre, pourcent } from "@/lib/form
 import { VOYAGE_STATUTS, nomComplet } from "@/lib/labels";
 import { AjoutTicketCarburantModal } from "./AjoutTicketCarburantModal";
 import { ClotureVoyageModal } from "./ClotureVoyageModal";
+import { ControlesVoyage } from "./ControlesVoyage";
 import { FichePdfModal } from "./FichePdfModal";
 import { useAlertes, useVoyage } from "./hooks";
 import { Notice } from "./Notice";
@@ -294,6 +295,8 @@ export function VoyageDetail({ id }: { id: string }) {
               </ul>
             )}
           </Card>
+
+          <ControlesVoyage voyage={voyage} onChanged={rafraichir} />
 
           {voyage.panneEnRoute && (
             <Card>

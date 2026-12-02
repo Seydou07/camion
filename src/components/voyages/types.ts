@@ -6,6 +6,8 @@
  * Les dates arrivent en chaînes ISO (sérialisation JSON).
  */
 
+import type { Inspection, Signalement } from "@/components/signalements/types";
+
 export type VoyageStatut = "EN_COURS" | "CLOTURE" | "ANNULE";
 export type TypeMouvement = "PREVISION" | "COMPLEMENT" | "DEPENSE" | "AJUSTEMENT";
 
@@ -86,6 +88,9 @@ export interface Voyage {
   chauffeur?: PersonneLite | null;
   apprentis?: PersonneLite[];
   carburant?: DossierCarburant | null;
+  /** Présents uniquement dans GET /api/voyages/[id]. */
+  inspections?: Inspection[];
+  signalements?: Signalement[];
 }
 
 /** Camion tel que renvoyé par GET /api/camions (champs utiles ici). */

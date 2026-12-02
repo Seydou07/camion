@@ -74,6 +74,10 @@ model Camion {
   reparations            Reparation[]
   maintenancesPlanifiees MaintenancePlanifiee[]
   mouvementsStock        MouvementStock[]
+  relevesCompteur        ReleveCompteur[]
+  signalements           Signalement[]
+  inspections            Inspection[]
+  affectations           AffectationChauffeur[]
   voyages                Voyage[]
 
   @@map("camions")
@@ -98,6 +102,10 @@ model Chauffeur {
   carburants     Carburant[]
   voyages        Voyage[]
   voyagesApprenti Voyage[]  @relation("voyageApprentis")
+  affectations    AffectationChauffeur[] @relation("affectationChauffeur")
+  affectationsTitulaire AffectationChauffeur[] @relation("affectationTitulaire")
+  signalements    Signalement[]
+  inspections     Inspection[]
 
   @@index([titulaireId])
   @@map("chauffeurs")
@@ -138,6 +146,11 @@ model MouvementCarburant {
   kilometrage   Int?            @map("kilometrage")
   litres        Float?          @map("litres")
   prixLitre     Float?          @map("prix_litre")
+  /// Plein complet (réservoir rempli) : base du calcul de consommation, de plein complet à plein complet.
+  pleinComplet  Boolean         @default(true) @map("plein_complet")
+  carteCarburantId Int?         @map("carte_carburant_id")
+  /// Chauffeur présent au moment du plein.
+  chauffeurId   Int?            @map("chauffeur_id")
   commentaire   String?         @db.Text @map("commentaire")
   utilisateurId Int?            @map("utilisateur_id")
   createdAt     DateTime        @default(now()) @map("created_at")
@@ -195,6 +208,8 @@ model Voyage {
 
   carburant                  Carburant?
   apprentis                  Chauffeur[] @relation("voyageApprentis")
+  inspections                Inspection[]
+  signalements               Signalement[]
 
   @@index([camionId])
   @@index([chauffeurId])
@@ -221,6 +236,7 @@ model Reparation {
 
   piecesChangees PieceChangee[]
   mouvementsStock MouvementStock[]
+  signalements    Signalement[]
 
   @@index([camionId])
   @@map("reparations")
@@ -260,6 +276,10 @@ model MaintenancePlanifiee {
   type                 String
   description          String?   @db.Text
   frequenceKilometrage Int?      @map("frequence_kilometrage")
+  /// Intervalle en jours : l'échéance est la première atteinte (km ou date).
+  frequenceJours       Int?      @map("frequence_jours")
+  /// Date de la dernière réalisation (null = jamais renseignée).
+  derniereDate         DateTime? @map("derniere_date")
   kilometrageDernier   Int       @default(0) @map("kilometrage_dernier")
   kilometrageCible     Int       @map("kilometrage_cible")
   dateLimite           DateTime? @map("date_limite")
@@ -358,4 +378,114 @@ model MouvementStock {
   @@index([reparationId])
   @@index([date])
   @@map("mouvements_stock")
+}
+
+/// Historique du compteur kilométrique : chaque relevé (voyage, plein, atelier,
+/// saisie manuelle) est conservé avec sa source. Camion.kilometrageActuel reste
+/// la valeur courante (le plus grand relevé valide).
+model ReleveCompteur {
+  id            Int      @id @default(autoincrement())
+  camionId      Int      @map("camion_id")
+  camion        Camion   @relation(fields: [camionId], references: [id], onDelete: Cascade)
+  date          DateTime @default(now())
+  kilometrage   Int
+  /// voyage_depart | voyage_arrivee | carburant | reparation | inspection | manuel | correction | initial
+  source        String
+  sourceId      Int?     @map("source_id")
+  /// Relevé inférieur au compteur au moment de la saisie (conservé, signalé, non appliqué).
+  anomalie      Boolean  @default(false)
+  annule        Boolean  @default(false)
+  commentaire   String?
+  utilisateurId Int?     @map("utilisateur_id")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([camionId, date])
+  @@index([source, sourceId])
+  @@map("releves_compteur")
+}
+
+/// Check-list de contrôle d'un véhicule (au départ, au retour d'un voyage, ou périodique).
+model Inspection {
+  id            Int        @id @default(autoincrement())
+  camionId      Int        @map("camion_id")
+  camion        Camion     @relation(fields: [camionId], references: [id], onDelete: Cascade)
+  voyageId      Int?       @map("voyage_id")
+  voyage        Voyage?    @relation(fields: [voyageId], references: [id], onDelete: SetNull)
+  chauffeurId   Int?       @map("chauffeur_id")
+  chauffeur     Chauffeur? @relation(fields: [chauffeurId], references: [id], onDelete: SetNull)
+  /// depart | retour | periodique
+  type          String
+  date          DateTime   @default(now())
+  kilometrage   Int?
+  /// [{ code, libelle, resultat: "ok" | "defaut" | "na", commentaire? }]
+  resultats     Json
+  conforme      Boolean
+  notes         String?    @db.Text
+  utilisateurId Int?       @map("utilisateur_id")
+  createdAt     DateTime   @default(now()) @map("created_at")
+
+  signalements  Signalement[]
+
+  @@index([camionId, date])
+  @@index([voyageId])
+  @@map("inspections")
+}
+
+/// Défaut ou panne signalé sur un véhicule, suivi jusqu'à sa résolution (réparation).
+model Signalement {
+  id              Int         @id @default(autoincrement())
+  camionId        Int         @map("camion_id")
+  camion          Camion      @relation(fields: [camionId], references: [id], onDelete: Cascade)
+  voyageId        Int?        @map("voyage_id")
+  voyage          Voyage?     @relation(fields: [voyageId], references: [id], onDelete: SetNull)
+  inspectionId    Int?        @map("inspection_id")
+  inspection      Inspection? @relation(fields: [inspectionId], references: [id], onDelete: SetNull)
+  chauffeurId     Int?        @map("chauffeur_id")
+  chauffeur       Chauffeur?  @relation(fields: [chauffeurId], references: [id], onDelete: SetNull)
+  reparationId    Int?        @map("reparation_id")
+  reparation      Reparation? @relation(fields: [reparationId], references: [id], onDelete: SetNull)
+  titre           String
+  description     String?     @db.Text
+  /// moteur | freinage | pneumatique | electricite | carrosserie | eclairage | documents | securite | autre
+  categorie       String      @default("autre")
+  /// mineure | majeure | critique (critique = véhicule à immobiliser)
+  gravite         String      @default("mineure")
+  /// ouvert | en_cours | resolu | ignore
+  statut          String      @default("ouvert")
+  /// inspection | chauffeur | voyage | atelier
+  source          String      @default("chauffeur")
+  kilometrage     Int?
+  dateSignalement DateTime    @default(now()) @map("date_signalement")
+  dateResolution  DateTime?   @map("date_resolution")
+  noteResolution  String?     @db.Text @map("note_resolution")
+  utilisateurId   Int?        @map("utilisateur_id")
+  createdAt       DateTime    @default(now()) @map("created_at")
+  updatedAt       DateTime    @updatedAt @map("updated_at")
+
+  @@index([camionId, statut])
+  @@index([voyageId])
+  @@index([reparationId])
+  @@map("signalements")
+}
+
+/// Historique des affectations : titulaire d'un camion, ou apprenti rattaché à un titulaire.
+model AffectationChauffeur {
+  id            Int        @id @default(autoincrement())
+  chauffeurId   Int        @map("chauffeur_id")
+  chauffeur     Chauffeur  @relation("affectationChauffeur", fields: [chauffeurId], references: [id], onDelete: Cascade)
+  /// titulaire | apprenti
+  role          String
+  camionId      Int?       @map("camion_id")
+  camion        Camion?    @relation(fields: [camionId], references: [id], onDelete: SetNull)
+  titulaireId   Int?       @map("titulaire_id")
+  titulaire     Chauffeur? @relation("affectationTitulaire", fields: [titulaireId], references: [id], onDelete: SetNull)
+  debut         DateTime   @default(now())
+  fin           DateTime?
+  motif         String?
+  utilisateurId Int?       @map("utilisateur_id")
+  createdAt     DateTime   @default(now()) @map("created_at")
+
+  @@index([chauffeurId, debut])
+  @@index([camionId, debut])
+  @@map("affectations_chauffeur")
 }

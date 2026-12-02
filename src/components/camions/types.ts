@@ -1,3 +1,5 @@
+import type { EcheancePlan } from "@/components/maintenance/types";
+
 /**
  * Types du module Camions, calqués sur les réponses JSON de l'API
  * (les dates Prisma arrivent sérialisées en chaînes ISO).
@@ -50,6 +52,22 @@ export interface CamionBase {
   dateDebutVisiteTechnique: string | null;
   dateDebutAssurance: string | null;
   dateExpirationCarteGrise: string | null;
+  /** Plan de vidange actif : source unique de la vidange (GET liste et fiche). */
+  planVidange?: PlanVidange | null;
+}
+
+/** Plan de vidange actif, avec son échéance calculée par le serveur. */
+export interface PlanVidange {
+  id: number;
+  type: string;
+  frequenceKilometrage: number | null;
+  frequenceJours: number | null;
+  kilometrageDernier: number;
+  derniereDate: string | null;
+  kilometrageCible: number;
+  dateLimite: string | null;
+  statut: string;
+  echeance: EcheancePlan;
 }
 
 /** Élément de GET /api/camions. */
@@ -93,10 +111,13 @@ export interface MaintenancePlanifiee {
   type: string;
   description: string | null;
   frequenceKilometrage: number | null;
+  frequenceJours: number | null;
   kilometrageDernier: number;
+  derniereDate: string | null;
   kilometrageCible: number;
   dateLimite: string | null;
   statut: string;
+  echeance?: EcheancePlan;
 }
 
 export interface MouvementCarburant {
@@ -194,7 +215,9 @@ export interface CamionFormValues {
   prochaineVisite: string;
   dateExpirationCarteGrise: string;
   frequenceVidange: string;
+  frequenceVidangeJours: string;
   dernierKilometrageVidange: string;
+  dateDerniereVidange: string;
   dotationAnnuelle: string;
   notes: string;
 }

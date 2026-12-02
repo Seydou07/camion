@@ -1,14 +1,15 @@
 /**
- * Calculs du module carburant : synthèse d'un dossier, contrôles (anomalies),
- * périodes et budgets par camion. Fonctions pures, testables sans React.
+ * Calculs du module carburant côté client : synthèse d'un dossier et périodes.
+ * Les contrôles anti-fraude et la consommation sont calculés par le serveur
+ * (src/lib/controles-carburant.ts). Fonctions pures, testables sans React.
  */
-import { fcfa, nombre, pourcent } from "@/lib/format";
 import type {
   Anomalie,
-  CamionFlotte,
+  CodeControle,
   DossierCarburant,
   DossierMetrics,
   DossierRow,
+  Gravite,
   MouvementCarburant,
   Parametres,
   Periode,
@@ -23,20 +24,6 @@ export const TYPES_MOUVEMENT: Record<TypeMouvement, { label: string; description
   COMPLEMENT: { label: "Complément", description: "Carburant ajouté en cours de route" },
   DEPENSE: { label: "Dépense", description: "Plein ou achat réel à la station" },
   AJUSTEMENT: { label: "Ajustement", description: "Régularisation comptable" },
-};
-
-/** Seuils de contrôle. */
-export const SEUILS = {
-  /** Dépassement de la prévision toléré. */
-  depassement: 0.1,
-  /** Écart toléré entre le prix au litre payé et le prix de référence. */
-  prixLitre: 0.05,
-  /** Coût au km au-delà duquel un voyage est signalé, par rapport à la moyenne du camion. */
-  coutKm: 0.25,
-  /** Nombre minimal de voyages comparables pour juger le coût au km. */
-  coutKmMinVoyages: 3,
-  /** Écart en francs ignoré (arrondis). */
-  arrondi: 1,
 };
 
 const isReel = (m: MouvementCarburant) => TYPES_REELS.includes(m.typeOperation);
@@ -56,7 +43,9 @@ export function computeMetrics(d: DossierCarburant): DossierMetrics {
   const somme = (t: TypeMouvement) =>
     d.mouvements.filter((m) => m.typeOperation === t).reduce((s, m) => s + (m.montant || 0), 0);
 
-  const previsionInitiale = d.montantPrevision || 0;
+  // Prévision = prévision du voyage + mouvements PREVISION (même règle que le serveur,
+  // cf. previsionDossier) ; montantPrevision du dossier inclut déjà les PREVISION.
+  const previsionInitiale = d.voyage?.montantPrevisionCarburant ?? 0;
   const previsionsAjoutees = somme("PREVISION");
   const prevision = previsionInitiale + previsionsAjoutees;
   const depenses = somme("DEPENSE");
@@ -110,111 +99,41 @@ export function prixReference(typeCarburant: string | null | undefined, parametr
 }
 
 /**
- * Construit les lignes (dossier + synthèse + anomalies).
- * Le contrôle du coût au km compare chaque voyage à la moyenne des autres voyages du même camion.
+ * Construit les lignes (dossier + synthèse). Les anomalies viennent du serveur
+ * (GET /api/carburant/controles), regroupées par dossier.
  */
-export function buildRows(
-  dossiers: DossierCarburant[],
-  camions: CamionFlotte[],
-  parametres: Parametres | undefined
-): DossierRow[] {
-  const typeParCamion = new Map(camions.map((c) => [c.id, c.carburant]));
-  const base = dossiers.map((dossier) => ({ dossier, reference: referenceDossier(dossier), ...computeMetrics(dossier) }));
-
-  const coutsParCamion = new Map<number, { id: number; coutKm: number }[]>();
-  for (const r of base) {
-    if (r.coutKm === null) continue;
-    const list = coutsParCamion.get(r.dossier.camionId) ?? [];
-    list.push({ id: r.dossier.id, coutKm: r.coutKm });
-    coutsParCamion.set(r.dossier.camionId, list);
-  }
-
-  return base.map((r) => {
-    const d = r.dossier;
-    const anomalies: Anomalie[] = [];
-    const ref = r.reference;
-
-    if (r.prevision > 0 && r.reel > r.prevision * (1 + SEUILS.depassement)) {
-      anomalies.push({
-        key: `dep-${d.id}`,
-        type: "depassement",
-        gravite: "danger",
-        dossierId: d.id,
-        titre: "Dépense supérieure à la prévision",
-        detail: `${fcfa(r.reel)} dépensés pour ${fcfa(r.prevision)} prévus (+${pourcent(r.ecartPct, 1)})`,
-        montant: r.ecart,
-        date: r.derniereOperation ?? r.dateRef,
-      });
-    }
-
-    if (r.nbRecus > 0 && r.reel - r.recus > SEUILS.arrondi) {
-      anomalies.push({
-        key: `rec-${d.id}`,
-        type: "recus_insuffisants",
-        gravite: "danger",
-        dossierId: d.id,
-        titre: "Reçus inférieurs aux dépenses",
-        detail: `${fcfa(r.recus)} justifiés sur ${fcfa(r.reel)} dépensés`,
-        montant: r.reel - r.recus,
-        date: r.derniereOperation ?? r.dateRef,
-      });
-    }
-
-    const reference = prixReference(d.voyage?.typeCarburant ?? typeParCamion.get(d.camionId), parametres);
-    for (const m of d.mouvements) {
-      if (!isReel(m) || m.montant <= 0) continue;
-      if ((m.recus?.length ?? 0) === 0) {
-        anomalies.push({
-          key: `sr-${m.id}`,
-          type: "sans_recu",
-          gravite: "warning",
-          dossierId: d.id,
-          mouvementId: m.id,
-          titre: `${TYPES_MOUVEMENT[m.typeOperation]?.label ?? "Mouvement"} sans reçu`,
-          detail: [m.stationService, m.numeroTicket ? `ticket ${m.numeroTicket}` : null].filter(Boolean).join(" · ") || `Opération du ${new Date(m.dateOperation).toLocaleDateString("fr-FR")}`,
-          montant: m.montant,
-          date: m.dateOperation,
-        });
-      }
-      const prix = prixLitreEffectif(m);
-      if (reference && prix && Math.abs(prix - reference) / reference > SEUILS.prixLitre) {
-        const ecartPrix = ((prix - reference) / reference) * 100;
-        anomalies.push({
-          key: `px-${m.id}`,
-          type: "prix_litre",
-          gravite: prix > reference ? "danger" : "warning",
-          dossierId: d.id,
-          mouvementId: m.id,
-          titre: prix > reference ? "Prix au litre supérieur à la référence" : "Prix au litre inférieur à la référence",
-          detail: `${nombre(prix)} F/L payés pour ${nombre(reference)} F/L de référence (${ecartPrix > 0 ? "+" : ""}${pourcent(ecartPrix, 1)})`,
-          montant: m.litres ? (prix - reference) * m.litres : null,
-          date: m.dateOperation,
-        });
-      }
-    }
-
-    if (r.coutKm !== null) {
-      const autres = (coutsParCamion.get(d.camionId) ?? []).filter((c) => c.id !== d.id);
-      if (autres.length >= SEUILS.coutKmMinVoyages) {
-        const moyenne = autres.reduce((s, c) => s + c.coutKm, 0) / autres.length;
-        if (moyenne > 0 && r.coutKm > moyenne * (1 + SEUILS.coutKm)) {
-          anomalies.push({
-            key: `km-${d.id}`,
-            type: "cout_km",
-            gravite: "warning",
-            dossierId: d.id,
-            titre: "Consommation anormale",
-            detail: `${nombre(r.coutKm)} F/km sur ${nombre(r.distance)} km, moyenne du camion ${nombre(moyenne)} F/km`,
-            montant: r.distance ? (r.coutKm - moyenne) * r.distance : null,
-            date: r.derniereOperation ?? r.dateRef,
-          });
-        }
-      }
-    }
-
-    return { ...r, reference: ref, anomalies };
-  });
+export function buildRows(dossiers: DossierCarburant[], anomalies: Anomalie[] | undefined): DossierRow[] {
+  const parDossier = new Map<number, Anomalie[]>();
+  for (const a of anomalies ?? []) parDossier.set(a.dossierId, [...(parDossier.get(a.dossierId) ?? []), a]);
+  return dossiers.map((dossier) => ({
+    dossier,
+    reference: referenceDossier(dossier),
+    ...computeMetrics(dossier),
+    anomalies: parDossier.get(dossier.id) ?? [],
+  }));
 }
+
+/** Badge et libellé d'une gravité. */
+export const GRAVITES: Record<Gravite, { label: string; tone: "danger" | "warning" | "info" }> = {
+  critique: { label: "Critique", tone: "danger" },
+  attention: { label: "À vérifier", tone: "warning" },
+  info: { label: "Information", tone: "info" },
+};
+
+/** Libellé court d'un contrôle (badges des listes). */
+export const LIBELLES_CONTROLE: Record<CodeControle, string> = {
+  RESERVOIR_DEPASSE: "Réservoir dépassé",
+  DOUBLE_PLEIN: "Double plein",
+  COMPTEUR_RECUL: "Compteur en recul",
+  COMPTEUR_ABSENT: "Sans compteur",
+  CONSO_ELEVEE: "Surconsommation",
+  CONSO_BASSE: "Sous-consommation",
+  PRIX_ECART: "Prix hors norme",
+  MONTANT_INCOHERENT: "Montant incohérent",
+  RECU_ABSENT: "Sans reçu",
+  RECUS_INSUFFISANTS: "Reçus insuffisants",
+  DEPASSEMENT_PREVISION: "Prévision dépassée",
+};
 
 /* --------------------------------------------------------------------------
    Périodes
@@ -262,59 +181,15 @@ export function depensesSur(dossiers: DossierCarburant[], bornes: { debut: Date;
   return total;
 }
 
-/* --------------------------------------------------------------------------
-   Budgets par camion
-   -------------------------------------------------------------------------- */
-export interface BudgetCamionRow {
-  camion: CamionFlotte;
-  dotation: number | null;
-  /** Budget consommé tous postes (API /api/camions, année civile). */
-  consomme: number;
-  restant: number | null;
-  pct: number | null;
-  /** Carburant réel de l'année (mouvements des dossiers). */
-  carburantAnnee: number;
-  nbDossiers: number;
-  ouverts: number;
-  distance: number;
-  coutKm: number | null;
-  consommation: number | null;
-  anomalies: number;
-}
-
-export function buildBudgets(camions: CamionFlotte[], rows: DossierRow[], now = new Date()): BudgetCamionRow[] {
-  const annee = bornesPeriode("annee", now);
-  return camions
-    .map((camion) => {
-      const siens = rows.filter((r) => r.dossier.camionId === camion.id);
-      const carburantAnnee = siens.reduce(
-        (s, r) => s + r.dossier.mouvements.filter((m) => isReel(m) && dansPeriode(m.dateOperation, annee)).reduce((a, m) => a + m.montant, 0),
-        0
-      );
-      const avecDistance = siens.filter((r) => r.distance && r.reel > 0);
-      const distance = avecDistance.reduce((s, r) => s + (r.distance ?? 0), 0);
-      const reelVoyages = avecDistance.reduce((s, r) => s + r.reel, 0);
-      const avecLitres = avecDistance.filter((r) => r.litres > 0);
-      const distLitres = avecLitres.reduce((s, r) => s + (r.distance ?? 0), 0);
-      const litres = avecLitres.reduce((s, r) => s + r.litres, 0);
-      const dotation = camion.dotationAnnuelle && camion.dotationAnnuelle > 0 ? camion.dotationAnnuelle : null;
-      const consomme = camion.budgetConsomme || 0;
-      return {
-        camion,
-        dotation,
-        consomme,
-        restant: dotation !== null ? dotation - consomme : null,
-        pct: dotation ? (consomme / dotation) * 100 : null,
-        carburantAnnee,
-        nbDossiers: siens.length,
-        ouverts: siens.filter((r) => r.dossier.statut === "EN_COURS").length,
-        distance,
-        coutKm: distance > 0 ? reelVoyages / distance : null,
-        consommation: distLitres > 0 ? (litres / distLitres) * 100 : null,
-        anomalies: siens.reduce((s, r) => s + r.anomalies.length, 0),
-      };
-    })
-    .sort((a, b) => (b.pct ?? -1) - (a.pct ?? -1) || a.camion.immatriculation.localeCompare(b.camion.immatriculation));
+/** Litres achetés (dépenses et compléments) sur une plage de dates. */
+export function litresSur(dossiers: DossierCarburant[], bornes: { debut: Date; fin: Date }): number {
+  let total = 0;
+  for (const d of dossiers) {
+    for (const m of d.mouvements) {
+      if ((m.typeOperation === "DEPENSE" || m.typeOperation === "COMPLEMENT") && dansPeriode(m.dateOperation, bornes)) total += m.litres || 0;
+    }
+  }
+  return total;
 }
 
 /** N'autorise que des liens http(s) ou relatifs (les chemins de reçus proviennent de la base). */
@@ -334,3 +209,29 @@ export function lienSur(url: string | null | undefined): string | null {
 export function estDansLeFutur(value: string): boolean {
   return new Date(value).getTime() > Date.now() + 5 * 60_000;
 }
+
+/** Tolérances de saisie lues dans les paramètres (mêmes valeurs par défaut que le serveur). */
+export function seuilsSaisie(parametres: Parametres | undefined) {
+  const lire = (cle: string, defaut: number) => {
+    const brut = parametres?.[cle];
+    const v = brut === undefined || brut === "" ? NaN : Number(brut);
+    return Number.isFinite(v) ? v : defaut;
+  };
+  return {
+    toleranceReservoirPct: lire("carburant_tolerance_reservoir_pct", 5),
+    prixEcartPct: lire("carburant_prix_ecart_pct", 5),
+    coherencePct: lire("carburant_coherence_montant_pct", 2),
+  };
+}
+
+/** Résumé des alertes renvoyées par l'API après la saisie d'un plein. */
+export function resumeAlertes(alertes: Pick<Anomalie, "gravite" | "titre">[] | undefined): { critique: boolean; texte: string } | null {
+  if (!alertes || alertes.length === 0) return null;
+  return {
+    critique: alertes.some((a) => a.gravite === "critique"),
+    texte: alertes.map((a) => a.titre).join(" · "),
+  };
+}
+
+/** Préfixe du commentaire quand le compteur n'a pas été relevé (cf. controles-carburant, côté serveur). */
+export const PREFIXE_JUSTIFICATION_CLIENT = "Compteur non relevé :";

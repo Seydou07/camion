@@ -1,38 +1,57 @@
-import { joursRestants } from "@/lib/format";
+import { km, nombre } from "@/lib/format";
+import { ORDRE_ECHEANCE, estPlanActif, type StatutEcheance } from "@/lib/maintenance";
 import type { MaintenancePlanifiee, Reparation } from "./types";
 
-/** Seuils « à prévoir » : échéance dans 30 jours ou 1 000 km. */
-export const SEUIL_JOURS = 30;
-export const SEUIL_KM = 1000;
-
-export type Urgence = "retard" | "proche" | "normal" | "termine";
+export type Urgence = StatutEcheance;
 
 export interface PlanLigne extends MaintenancePlanifiee {
-  kmRestants: number;
+  /** Kilomètres restants (null : pas de critère km, ou réalisation à renseigner). */
+  kmRestants: number | null;
   jours: number | null;
   urgence: Urgence;
 }
 
 export function estActive(statut: string): boolean {
-  return statut === "planifie" || statut === "en_retard";
+  return estPlanActif(statut);
 }
 
+/** Le statut d'échéance est calculé par le serveur ; repli prudent si absent. */
 export function enrichirPlan(m: MaintenancePlanifiee): PlanLigne {
-  const kmActuel = m.camion?.kilometrageActuel ?? 0;
-  const kmRestants = m.kilometrageCible - kmActuel;
-  const jours = m.dateLimite ? joursRestants(m.dateLimite) : null;
-  let urgence: Urgence = "normal";
-  if (!estActive(m.statut)) urgence = "termine";
-  else if (m.statut === "en_retard" || kmRestants <= 0 || (jours !== null && jours < 0)) urgence = "retard";
-  else if (kmRestants <= SEUIL_KM || (jours !== null && jours <= SEUIL_JOURS)) urgence = "proche";
-  return { ...m, kmRestants, jours, urgence };
+  const e = m.echeance;
+  const urgence: Urgence = e?.statut ?? (estActive(m.statut) ? "a_jour" : m.statut === "annule" ? "annule" : "realise");
+  return { ...m, kmRestants: e?.kmRestants ?? null, jours: e?.joursRestants ?? null, urgence };
 }
-
-const ordreUrgence: Record<Urgence, number> = { retard: 0, proche: 1, normal: 2, termine: 3 };
 
 /** Les plus urgentes d'abord, puis par kilomètres restants. */
 export function trierPlan(a: PlanLigne, b: PlanLigne): number {
-  return ordreUrgence[a.urgence] - ordreUrgence[b.urgence] || a.kmRestants - b.kmRestants;
+  return (
+    ORDRE_ECHEANCE[a.urgence] - ORDRE_ECHEANCE[b.urgence] ||
+    (a.kmRestants ?? Number.MAX_SAFE_INTEGER) - (b.kmRestants ?? Number.MAX_SAFE_INTEGER)
+  );
+}
+
+export const estTerminee = (u: Urgence) => u === "realise" || u === "annule";
+
+/** « Tous les 5 000 km ou 180 jours » */
+export function libelleIntervalle(p: Pick<MaintenancePlanifiee, "frequenceKilometrage" | "frequenceJours">): string | null {
+  const parties: string[] = [];
+  if (p.frequenceKilometrage) parties.push(`${nombre(p.frequenceKilometrage)} km`);
+  if (p.frequenceJours) parties.push(`${nombre(p.frequenceJours)} jours`);
+  return parties.length ? `Tous les ${parties.join(" ou ")}` : null;
+}
+
+/** Texte court du reste : « dans 1 200 km », « en retard de 300 km ». */
+export function libelleReste(l: Pick<PlanLigne, "kmRestants" | "jours" | "urgence">): string {
+  if (l.urgence === "a_renseigner") return "Dernière réalisation à renseigner";
+  if (estTerminee(l.urgence)) return "—";
+  const parties: string[] = [];
+  if (l.kmRestants !== null) {
+    parties.push(l.kmRestants <= 0 ? `en retard de ${km(-l.kmRestants)}` : `dans ${km(l.kmRestants)}`);
+  }
+  if (l.jours !== null) {
+    parties.push(l.jours < 0 ? `en retard de ${nombre(-l.jours)} j` : l.jours === 0 ? "aujourd'hui" : `dans ${nombre(l.jours)} j`);
+  }
+  return parties.join(" · ") || "—";
 }
 
 export function estDuMois(value: string, ref = new Date()): boolean {

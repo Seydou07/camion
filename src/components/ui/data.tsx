@@ -63,6 +63,7 @@ interface StatCardProps {
   icon?: React.ReactNode;
   subtitle?: React.ReactNode;
   /** Variation en % par rapport à la période précédente. */
+  /** Variation signée en % ; isPositive = la variation est une bonne nouvelle (couleur). */
   change?: { value: number; isPositive: boolean; label?: string };
   tone?: StatTone;
   href?: string;
@@ -111,7 +112,9 @@ export function StatCard({
                 change.isPositive ? "text-emerald-700 dark:text-emerald-400" : "text-red-700 dark:text-red-400"
               )}
             >
-              {change.isPositive ? <ArrowUpRight className="size-3.5" /> : <ArrowDownRight className="size-3.5" />}
+              {/* Flèche = sens de la variation ; couleur = bonne ou mauvaise nouvelle (isPositive). */}
+              {change.value >= 0 ? <ArrowUpRight className="size-3.5" /> : <ArrowDownRight className="size-3.5" />}
+              {change.value >= 0 ? "+" : "−"}
               {Math.abs(change.value).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} %
             </span>
           )}
@@ -402,7 +405,7 @@ const alignClasses = { left: "text-left", right: "text-right", center: "text-cen
 
 export function TableCard({ children, className }: { children: React.ReactNode; className?: string }) {
   return (
-    <div className={cn("overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900", className)}>
+    <div className={cn("relative overflow-hidden rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900", className)}>
       {children}
     </div>
   );
@@ -420,7 +423,7 @@ export function DataTable<T>({
   loading = false,
   bare = true,
 }: TableProps<T>) {
-  const wrapper = cn("overflow-x-auto", !bare && "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900");
+  const wrapper = cn("relative overflow-x-auto", !bare && "rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900");
 
   if (loading) {
     return (

@@ -1,4 +1,6 @@
 import { Prisma } from "@prisma/client";
+import { enregistrerReleve, type ReleveInput } from "./compteur";
+import { STATUTS_ACTIFS, estPlanActif, planVidangeActif, realiserPlan } from "./maintenance";
 import { prisma } from "./prisma";
 import {
   calculBudgetConsomme,
@@ -185,18 +187,26 @@ export async function recalculerTotauxCarburant(carburantId: number, db: Db = pr
  * Fait avancer le compteur du camion (jamais de recul) et passe en retard les
  * maintenances planifiées dont la cible kilométrique est atteinte.
  */
-export async function avancerKilometrage(camionId: number, km: number | null | undefined, db: Db = prisma) {
+export async function avancerKilometrage(
+  camionId: number,
+  km: number | null | undefined,
+  db: Db = prisma,
+  releve: Omit<ReleveInput, "camionId" | "kilometrage"> = { source: "manuel" }
+) {
   if (km === null || km === undefined || !Number.isFinite(km) || km <= 0) return;
-  await db.camion.updateMany({
-    where: { id: camionId, kilometrageActuel: { lt: km } },
-    data: { kilometrageActuel: km },
-  });
+  // Historise le relevé et fait avancer le compteur (jamais de recul).
+  await enregistrerReleve(db as Prisma.TransactionClient, { camionId, kilometrage: km, ...releve });
   await db.maintenancePlanifiee.updateMany({
     where: { camionId, statut: "planifie", kilometrageCible: { lte: km } },
     data: { statut: "en_retard" },
   });
 }
 
+/**
+ * Vidange terminée : garde les champs historiques du camion synchronisés
+ * (rétrocompatibilité). La source de vérité est le plan d'entretien
+ * (finaliserMaintenancePlanifiee), dont l'intervalle fait foi.
+ */
 export async function appliquerVidangeSiNecessaire(
   camionId: number,
   type: string,
@@ -206,20 +216,23 @@ export async function appliquerVidangeSiNecessaire(
 ) {
   if (type !== "vidange" || statut !== "terminee") return;
 
-  const camion = await db.camion.findUnique({
-    where: { id: camionId },
-    select: { kilometrageActuel: true, frequenceVidange: true },
-  });
+  const [camion, plan] = await Promise.all([
+    db.camion.findUnique({
+      where: { id: camionId },
+      select: { kilometrageActuel: true, frequenceVidange: true },
+    }),
+    planVidangeActif(db, camionId),
+  ]);
   if (!camion) return;
   const km = kilometrage > 0 ? kilometrage : camion.kilometrageActuel;
+  const frequence = plan ? plan.frequenceKilometrage : camion.frequenceVidange;
 
   await db.camion.update({
     where: { id: camionId },
     data: {
       dernierKilometrageVidange: km,
-      ...(camion.frequenceVidange
-        ? { kilometrageProchaineVidange: km + camion.frequenceVidange }
-        : {}),
+      frequenceVidange: frequence,
+      kilometrageProchaineVidange: frequence ? km + frequence : null,
     },
   });
 }
@@ -271,53 +284,41 @@ export async function crediterCarteCarburant(
   });
 }
 
+/**
+ * Réalisation d'un entretien planifié par une réparation terminée.
+ * - `maintenancePlanifieeId` : le plan précis (bouton « Marquer réalisée ») ;
+ *   sinon le plan actif du même type, le plus proche de l'échéance.
+ * - Enregistre le km et la date de réalisation et crée le cycle suivant
+ *   (dernière réalisation = cette réparation, échéance = + intervalles).
+ */
 export async function finaliserMaintenancePlanifiee(
   camionId: number,
   type: string,
   reparationId: number,
   kilometrage: number,
-  db: Db = prisma
+  db: Db = prisma,
+  options: { maintenancePlanifieeId?: number | null; date?: Date | null } = {}
 ) {
-  const maintenanceActive = await db.maintenancePlanifiee.findFirst({
-    where: {
-      camionId,
-      type,
-      statut: { in: ["planifie", "en_retard"] },
-    },
-    orderBy: { kilometrageCible: "asc" },
-  });
-
-  if (!maintenanceActive) return;
-
-  await db.maintenancePlanifiee.update({
-    where: { id: maintenanceActive.id },
-    data: { statut: "realise" },
-  });
-
-  if (maintenanceActive.frequenceKilometrage) {
-    const camion = await db.camion.findUnique({
-      where: { id: camionId },
-      select: { kilometrageActuel: true },
-    });
-    const kmActuel = camion?.kilometrageActuel || kilometrage;
-    const nouveauDernier =
-      kilometrage > 0 ? kilometrage : maintenanceActive.kilometrageCible;
-    const nouveauCible =
-      nouveauDernier + maintenanceActive.frequenceKilometrage;
-    const nouveauStatut = kmActuel >= nouveauCible ? "en_retard" : "planifie";
-
-    await db.maintenancePlanifiee.create({
-      data: {
-        camionId,
-        type: maintenanceActive.type,
-        description: `Cycle suivant auto-généré (réparation #${reparationId})`,
-        frequenceKilometrage: maintenanceActive.frequenceKilometrage,
-        kilometrageDernier: nouveauDernier,
-        kilometrageCible: nouveauCible,
-        statut: nouveauStatut,
-      },
+  let plan;
+  if (options.maintenancePlanifieeId) {
+    plan = await db.maintenancePlanifiee.findUnique({ where: { id: options.maintenancePlanifieeId } });
+    if (!plan || plan.camionId !== camionId) {
+      throw new ApiError("Entretien planifié introuvable pour ce camion", 404);
+    }
+    if (!estPlanActif(plan.statut)) {
+      throw new ApiError("Cet entretien planifié est déjà clôturé");
+    }
+  } else {
+    plan = await db.maintenancePlanifiee.findFirst({
+      where: { camionId, type, statut: { in: [...STATUTS_ACTIFS] } },
+      orderBy: { kilometrageCible: "asc" },
     });
   }
+  if (!plan) return null;
+
+  const camion = await db.camion.findUnique({ where: { id: camionId }, select: { kilometrageActuel: true } });
+  const km = kilometrage > 0 ? kilometrage : (camion?.kilometrageActuel ?? 0);
+  return realiserPlan(db, plan, { kilometrage: km, date: options.date ?? new Date(), reparationId });
 }
 
 /**

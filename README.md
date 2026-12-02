@@ -14,9 +14,10 @@ Interface en français, montants en francs CFA (F).
 |---|---|
 | Tableau de bord | Disponibilité de la flotte, voyages en route, dépenses du mois, échéances, entretien à prévoir, budgets, alertes de stock |
 | Voyages | Démarrage, tickets carburant, clôture en deux étapes, fiche voyage (`/voyages/[id]`) et fiche PDF |
-| Carburant | Dossiers par voyage, budgets par camion, contrôle des anomalies (dépassements, reçus manquants, prix au litre hors norme) |
-| Camions | Liste, fiche véhicule à onglets, échéances administratives, coûts et consommation |
-| Maintenance | Plan d'entretien, réparations avec pièces (achat direct ou prélevées au stock), alertes |
+| Carburant | Pleins complets / partiels, consommation plein à plein, journal par camion, contrôles anti-fraude, cartes carburant |
+| Camions | Liste, fiche véhicule : échéances, compteur historisé, carburant, maintenance, signalements, chronologie complète |
+| Signalements | Défauts relevés aux contrôles de départ / retour ou par les chauffeurs, suivis jusqu'à la réparation |
+| Maintenance | Plan d'entretien (km et/ou jours), réparations avec pièces (achat direct ou prélevées au stock), alertes |
 | Stock pièces | Articles, entrées / sorties / inventaires, valorisation au coût moyen pondéré, réapprovisionnement |
 | Chauffeurs | Titulaires et apprentis, CNIB, affectations, voyages |
 | Documents | Pièces par véhicule, chauffeur, voyage ou entreprise, avec suivi des expirations |
@@ -60,7 +61,7 @@ Modèle complet : [`.env.example`](.env.example). Ne jamais commiter de fichier 
 
 | Variable | Rôle | Exemple (factice) |
 |---|---|---|
-| `DATABASE_URL` | Connexion PostgreSQL de l'application (pooler) | `postgresql://postgres.<projet>:<mdp>@<hote>.pooler.supabase.com:6543/postgres?pgbouncer=true` |
+| `DATABASE_URL` | Connexion PostgreSQL de l'application (pooler) | `postgresql://postgres.<projet>:<mdp>@<hote>.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1` |
 | `DIRECT_URL` | Connexion directe pour les migrations Prisma | `postgresql://postgres.<projet>:<mdp>@<hote>.pooler.supabase.com:5432/postgres` |
 | `NEXTAUTH_SECRET` | Clé de signature des sessions (≥ 32 caractères aléatoires) | `openssl rand -base64 32` |
 | `NEXTAUTH_URL` | URL publique de l'application | `https://flotte.exemple.bf` |
@@ -129,7 +130,8 @@ des URL signées valables 1 h. Les fichiers sont validés (type réel, 8 Mo max,
 
 1. Créer le projet Supabase, les buckets privés `documents` et `receipts`.
 2. Renseigner les variables d'environnement dans Vercel (Production / Preview séparées).
-3. Le script `vercel-build` exécute `prisma generate && prisma migrate deploy && next build`.
+3. Le script `vercel-build` exécute `prisma generate`, puis `scripts/deploy-migrations.mjs` (migrations, y compris sur une base créée autrefois par `db push`), puis `next build`.
+   Région des fonctions Vercel : la même zone que la base Supabase (voir `/api/sante`, réservé à l'administrateur).
 4. Initialiser l'administrateur (seed) puis remettre `ALLOW_ADMIN_SEED=false`.
 
 ## Sécurité

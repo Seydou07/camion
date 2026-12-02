@@ -39,9 +39,17 @@ export const REPARATION_STATUTS: StatusMap = {
   annule: { label: "Annulée", tone: "neutral" },
 };
 
+/**
+ * Plans d'entretien. Statuts stockés : planifie (actif), realise, annule
+ * (en_retard : valeur historique). Statuts d'échéance calculés à la lecture
+ * (src/lib/maintenance.ts) : a_jour, bientot, en_retard, a_renseigner.
+ */
 export const MAINTENANCE_STATUTS: StatusMap = {
   planifie: { label: "Planifiée", tone: "info" },
+  a_jour: { label: "À jour", tone: "success" },
+  bientot: { label: "Bientôt", tone: "warning" },
   en_retard: { label: "En retard", tone: "danger" },
+  a_renseigner: { label: "À renseigner", tone: "warning" },
   realise: { label: "Réalisée", tone: "success" },
   annule: { label: "Annulée", tone: "neutral" },
 };

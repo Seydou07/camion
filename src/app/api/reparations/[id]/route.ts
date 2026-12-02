@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { libererSignalementsReparation, resoudreSignalementsReparation } from "@/lib/signalements";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
@@ -29,7 +30,7 @@ import {
   reqString,
   requireWrite,
 } from "@/lib/api";
-import { impactsReparation, lirePieces } from "@/lib/reparation-input";
+import { impactsReparation, lireMaintenancePlanifieeId, lirePieces } from "@/lib/reparation-input";
 import { synchroniserStockReparation } from "@/lib/stock";
 
 export async function PUT(
@@ -153,12 +154,24 @@ export async function PUT(
         utilisateurId: auth.userId,
       });
 
-      await avancerKilometrage(result.camionId, km, tx);
+      await avancerKilometrage(result.camionId, km, tx, {
+        source: "reparation",
+        sourceId: id,
+        date: result.date,
+        utilisateurId: auth.userId,
+      });
 
       if (statut === "terminee" && existing.statut !== "terminee") {
         await appliquerVidangeSiNecessaire(result.camionId, type, statut, km, tx);
-        await finaliserMaintenancePlanifiee(result.camionId, type, result.id, km, tx);
+        await finaliserMaintenancePlanifiee(result.camionId, type, result.id, km, tx, {
+          maintenancePlanifieeId: lireMaintenancePlanifieeId(body),
+          date: result.dateFin ?? result.date,
+        });
       }
+
+      // Chaîne signalement → réparation : terminée = défaut résolu ; annulée = défaut toujours ouvert.
+      if (statut === "terminee") await resoudreSignalementsReparation(tx, id);
+      else if (statut === "annulee" || statut === "annule") await libererSignalementsReparation(tx, id);
 
       await recalculerBudgetCamion(result.camionId, tx);
       return result;

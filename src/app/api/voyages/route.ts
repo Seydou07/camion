@@ -20,6 +20,7 @@ import {
   requireWrite,
 } from "@/lib/api";
 import { prochainNumeroVoyage, verifierDisponibilite } from "@/lib/voyage-rules";
+import { creerInspection, defautsCritiques, lireInspectionPayload } from "@/lib/signalements";
 
 export const dynamic = "force-dynamic";
 
@@ -120,6 +121,16 @@ export async function POST(request: NextRequest) {
     const observations = optString(body.observations, 5000);
     const apprentiIds = idList(body.apprentiIds, "Apprentis", 10);
     const chauffeurIdDemande = optId(body.chauffeurId, "Chauffeur");
+    // Contrôle au départ (check-list) : un défaut critique bloque le départ sauf
+    // confirmation explicite (departMalgreDefautCritique).
+    const inspectionDepart = lireInspectionPayload(body.inspectionDepart, "Contrôle au départ");
+    const critiques = defautsCritiques(inspectionDepart);
+    if (critiques.length > 0 && body.departMalgreDefautCritique !== true) {
+      throw new ApiError(
+        `Défaut critique relevé au départ (${critiques.map((c) => c.libelle).join(", ")}) : le camion ne devrait pas partir. Confirmez le départ malgré le défaut, ou enregistrez le contrôle sans démarrer le voyage.`,
+        409
+      );
+    }
 
     const executer = () =>
       prisma.$transaction(
@@ -181,9 +192,34 @@ export async function POST(request: NextRequest) {
 
           // Camion → en mission (en voyage) ; compteur mis à jour au départ.
           await tx.camion.update({ where: { id: camionId }, data: { statut: "en_mission" } });
-          await avancerKilometrage(camionId, kilometrageDepart, tx);
+          await avancerKilometrage(camionId, kilometrageDepart, tx, {
+            source: "voyage_depart",
+            sourceId: v.id,
+            date: dateDebut,
+            utilisateurId: auth.userId,
+          });
 
-          return v;
+          const controle = inspectionDepart
+            ? await creerInspection(tx, {
+                camionId,
+                type: "depart",
+                inspection: inspectionDepart,
+                voyageId: v.id,
+                numeroVoyage,
+                chauffeurId,
+                date: dateDebut,
+                kilometrage: kilometrageDepart,
+                utilisateurId: auth.userId,
+                // Le relevé du compteur est déjà fait par le départ du voyage.
+                enregistrerCompteur: false,
+              })
+            : null;
+
+          return {
+            ...v,
+            inspection: controle ? { id: controle.inspection.id, conforme: controle.inspection.conforme } : null,
+            signalements: controle?.signalements ?? [],
+          };
         },
         // Sérialisable : empêche deux créations concurrentes pour le même camion/chauffeur.
         { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
@@ -199,7 +235,20 @@ export async function POST(request: NextRequest) {
       else throw err;
     }
 
-    await logHistory("create", "voyage", voyage.id, `Création du voyage ${voyage.numeroVoyage} vers ${voyage.destination}`, auth.userId);
+    await logHistory(
+      "create",
+      "voyage",
+      voyage.id,
+      `Création du voyage ${voyage.numeroVoyage} vers ${voyage.destination}${
+        voyage.inspection
+          ? ` · contrôle au départ ${voyage.inspection.conforme ? "conforme" : `: ${voyage.signalements.length} défaut(s)`}`
+          : ""
+      }${critiques.length > 0 ? " · départ confirmé malgré un défaut critique" : ""}`,
+      auth.userId
+    );
+    for (const s of voyage.signalements.filter((x) => x.nouveau)) {
+      await logHistory("create", "signalement", s.id, `Signalement créé au départ du voyage ${voyage.numeroVoyage} : ${s.titre} (${s.gravite})`, auth.userId);
+    }
 
     return NextResponse.json(voyage, { status: 201 });
   } catch (error) {

@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
+import { libererSignalementsReparation } from "@/lib/signalements";
+import { supprimerRelevesSource } from "@/lib/compteur";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
@@ -29,7 +31,7 @@ import {
   requireAuth,
   requireWrite,
 } from "@/lib/api";
-import { impactsReparation, lireMainOeuvre, lirePieces } from "@/lib/reparation-input";
+import { impactsReparation, lireMainOeuvre, lireMaintenancePlanifieeId, lirePieces } from "@/lib/reparation-input";
 import { synchroniserStockReparation } from "@/lib/stock";
 
 export const dynamic = "force-dynamic";
@@ -104,6 +106,7 @@ export async function POST(request: NextRequest) {
     const cout = calculCoutTotalReparation(mainOeuvreCout, pieces);
     const impacts = impactsReparation(statut, mainOeuvreCout, mainOeuvreSource, pieces);
     const carteCarburantId = optId(body.carteCarburantId, "Carte carburant");
+    const maintenancePlanifieeId = lireMaintenancePlanifieeId(body);
 
     if (impacts.carte > 0 && !carteCarburantId) {
       return NextResponse.json(
@@ -158,11 +161,19 @@ export async function POST(request: NextRequest) {
         utilisateurId: auth.userId,
       });
 
-      await avancerKilometrage(camionId, km, tx);
+      await avancerKilometrage(camionId, km, tx, {
+        source: "reparation",
+        sourceId: created.id,
+        date,
+        utilisateurId: auth.userId,
+      });
 
       if (statut === "terminee") {
         await appliquerVidangeSiNecessaire(camionId, type, statut, km, tx);
-        await finaliserMaintenancePlanifiee(camionId, type, created.id, km, tx);
+        await finaliserMaintenancePlanifiee(camionId, type, created.id, km, tx, {
+          maintenancePlanifieeId,
+          date: dateFin ?? date,
+        });
       }
       await recalculerBudgetCamion(camionId, tx);
       return created;
@@ -223,7 +234,10 @@ export async function DELETE(request: NextRequest) {
         utilisateurId: auth.userId,
       });
 
+      // Le défaut n'est pas corrigé : ses signalements redeviennent « ouvert ».
+      await libererSignalementsReparation(tx, id);
       await tx.reparation.delete({ where: { id } });
+      await supprimerRelevesSource(tx, "reparation", id);
       await recalculerBudgetCamion(existante.camionId, tx);
       return existante;
     });

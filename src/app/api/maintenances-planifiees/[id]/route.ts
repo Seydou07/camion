@@ -1,8 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { appliquerVidangeSiNecessaire } from "@/lib/budget-server";
 import {
   ApiError,
   STATUTS_MAINTENANCE,
@@ -17,86 +15,122 @@ import {
   reqString,
   requireWrite,
 } from "@/lib/api";
-import { statutMaintenance } from "@/lib/maintenance";
+import {
+  STATUTS_ACTIFS,
+  echeanceDuCycle,
+  estPlanActif,
+  realiserPlan,
+  synchroniserVidangeCamion,
+} from "@/lib/maintenance";
 
-// PUT /api/maintenances-planifiees/[id] - Modifier ou réaliser une planification
-export async function PUT(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+type Ctx = { params: Promise<{ id: string }> };
+
+const pasDansLeFutur = (d: Date | null, label: string) => {
+  // Tolérance d'un jour (fuseaux horaires des saisies « date seule »).
+  if (d && d.getTime() > Date.now() + 24 * 3600 * 1000) throw new ApiError(`${label} ne peut pas être dans le futur`);
+  return d;
+};
+
+// PUT /api/maintenances-planifiees/[id] — modifier, annuler ou réaliser un plan
+export async function PUT(request: NextRequest, { params }: Ctx) {
   try {
     const auth = await requireWrite();
     if (auth instanceof NextResponse) return auth;
 
-    const { id } = await params;
-    const maintenanceId = parseId(id);
+    const maintenanceId = parseId((await params).id);
     const body = await readJsonObject(request);
-
     const statutDemande = optEnum(body.statut, STATUTS_MAINTENANCE, "Statut");
 
-    const { updated, previousStatut } = await prisma.$transaction(async (tx) => {
+    const { updated, previousStatut, suivant } = await prisma.$transaction(async (tx) => {
       const current = await tx.maintenancePlanifiee.findUnique({
         where: { id: maintenanceId },
         include: { camion: { select: { kilometrageActuel: true } } },
       });
       if (!current) throw new ApiError("Planification introuvable", 404);
-
-      const data: Prisma.MaintenancePlanifieeUpdateInput = {};
-      if (body.type !== undefined) data.type = reqString(body.type, "Type", 50);
-      if (body.description !== undefined) data.description = optString(body.description, 5000);
-      if (body.frequenceKilometrage !== undefined)
-        data.frequenceKilometrage = optInt(body.frequenceKilometrage, "Fréquence (km)", { min: 1, max: 1_000_000 });
-      if (body.kilometrageDernier !== undefined)
-        data.kilometrageDernier = reqInt(body.kilometrageDernier, "Dernier kilométrage", { min: 0 });
-      if (body.kilometrageCible !== undefined)
-        data.kilometrageCible = reqInt(body.kilometrageCible, "Kilométrage cible", { min: 0 });
-      if (body.dateLimite !== undefined) data.dateLimite = optDate(body.dateLimite, "Date limite");
-
-      const cible = (data.kilometrageCible as number | undefined) ?? current.kilometrageCible;
-      const dateLimite =
-        data.dateLimite !== undefined ? (data.dateLimite as Date | null) : current.dateLimite;
       const kmActuel = current.camion.kilometrageActuel;
 
-      // Statut : explicite (realise/annule) ou recalculé si la tâche reste active.
+      const has = (k: string) => body[k] !== undefined;
+      const type = has("type") ? reqString(body.type, "Type", 50) : current.type;
+      const frequenceKilometrage = has("frequenceKilometrage")
+        ? optInt(body.frequenceKilometrage, "Intervalle (km)", { min: 1, max: 1_000_000 })
+        : current.frequenceKilometrage;
+      const frequenceJours = has("frequenceJours")
+        ? optInt(body.frequenceJours, "Intervalle (jours)", { min: 1, max: 3650 })
+        : current.frequenceJours;
+      const kilometrageDernier = has("kilometrageDernier")
+        ? reqInt(body.kilometrageDernier, "Kilométrage de la dernière réalisation", { min: 0 })
+        : current.kilometrageDernier;
+      const derniereDate = has("derniereDate")
+        ? pasDansLeFutur(optDate(body.derniereDate, "Date de la dernière réalisation"), "La date de la dernière réalisation")
+        : current.derniereDate;
+      if (has("kilometrageDernier") && kilometrageDernier > kmActuel) {
+        throw new ApiError("La dernière réalisation ne peut pas dépasser le compteur du camion");
+      }
+
+      const ech = echeanceDuCycle(
+        { frequenceKilometrage, frequenceJours },
+        { kilometrage: kilometrageDernier, date: derniereDate },
+        {
+          kilometrageCible: has("kilometrageCible")
+            ? optInt(body.kilometrageCible, "Échéance kilométrique", { min: 0 })
+            : current.kilometrageCible,
+          dateLimite: has("dateLimite") ? optDate(body.dateLimite, "Date limite") : current.dateLimite,
+        }
+      );
+
       const base = statutDemande ?? current.statut;
-      data.statut =
-        base === "planifie" || base === "en_retard"
-          ? statutMaintenance("planifie", kmActuel, cible, dateLimite)
-          : base;
+      const actif = estPlanActif(base);
+      if (actif && ech.kilometrageCible <= 0 && !ech.dateLimite) {
+        throw new ApiError("Indiquez un intervalle (km ou jours), une échéance kilométrique ou une date limite");
+      }
+      // Réactivation : un seul plan actif par camion et par type.
+      if (actif && !estPlanActif(current.statut) && type !== "autre") {
+        const autre = await tx.maintenancePlanifiee.findFirst({
+          where: { camionId: current.camionId, type, statut: { in: [...STATUTS_ACTIFS] }, id: { not: current.id } },
+          select: { id: true },
+        });
+        if (autre) throw new ApiError("Ce camion a déjà un plan actif pour ce type d'entretien", 409);
+      }
 
       const result = await tx.maintenancePlanifiee.update({
         where: { id: maintenanceId },
-        data,
+        data: {
+          type,
+          // Les traces « Réalisé le … » (historique) sont conservées.
+          description: has("description")
+            ? [
+                optString(body.description, 5000),
+                ...(current.description ?? "").split("\n").filter((l) => l.startsWith("Réalisé le ")),
+              ]
+                .filter(Boolean)
+                .join("\n") || null
+            : current.description,
+          frequenceKilometrage,
+          frequenceJours,
+          kilometrageDernier,
+          derniereDate,
+          kilometrageCible: ech.kilometrageCible,
+          dateLimite: ech.dateLimite,
+          // « realise » passe par realiserPlan ci-dessous (cycle suivant).
+          statut:
+            base === "annule" ? "annule" : base === "realise" ? (estPlanActif(current.statut) ? "planifie" : "realise") : "planifie",
+        },
       });
 
-      // Réalisation d'une tâche récurrente : planifie automatiquement le cycle suivant,
-      // à partir du kilométrage réel de réalisation (ou du compteur actuel).
-      if (result.statut === "realise" && current.statut !== "realise") {
+      let cycleSuivant = null;
+      if (base === "realise" && estPlanActif(current.statut)) {
         const kmRealisation =
-          optInt(body.kilometrageRealisation, "Kilométrage de réalisation", { min: 0 }) ??
-          (kmActuel > 0 ? kmActuel : result.kilometrageCible);
-
-        if (result.type === "vidange") {
-          await appliquerVidangeSiNecessaire(result.camionId, "vidange", "terminee", kmRealisation, tx);
-        }
-
-        if (result.frequenceKilometrage) {
-          const nouveauCible = kmRealisation + result.frequenceKilometrage;
-          await tx.maintenancePlanifiee.create({
-            data: {
-              camionId: result.camionId,
-              type: result.type,
-              description: `Cycle suivant auto-planifié (fréquence : ${result.frequenceKilometrage} km)`,
-              frequenceKilometrage: result.frequenceKilometrage,
-              kilometrageDernier: kmRealisation,
-              kilometrageCible: nouveauCible,
-              statut: statutMaintenance("planifie", kmActuel, nouveauCible, null),
-            },
-          });
-        }
+          optInt(body.kilometrageRealisation, "Kilométrage de réalisation", { min: 0 }) ?? kmActuel;
+        if (kmRealisation > kmActuel) throw new ApiError("Le kilométrage de réalisation dépasse le compteur du camion");
+        const dateRealisation =
+          pasDansLeFutur(optDate(body.dateRealisation, "Date de réalisation"), "La date de réalisation") ?? new Date();
+        cycleSuivant = await realiserPlan(tx, result, { kilometrage: kmRealisation, date: dateRealisation });
+      } else if (type === "vidange" || current.type === "vidange") {
+        await synchroniserVidangeCamion(tx, current.camionId);
       }
 
-      return { updated: result, previousStatut: current.statut };
+      const final = await tx.maintenancePlanifiee.findUniqueOrThrow({ where: { id: maintenanceId } });
+      return { updated: final, previousStatut: current.statut, suivant: cycleSuivant };
     });
 
     await logHistory(
@@ -107,24 +141,82 @@ export async function PUT(
       auth.userId
     );
 
-    return NextResponse.json(updated);
+    return NextResponse.json({ ...updated, cycleSuivant: suivant });
   } catch (error) {
     return handleApiError(error, "PUT /api/maintenances-planifiees/[id]", "Erreur lors de la modification de la planification");
   }
 }
 
-// DELETE /api/maintenances-planifiees/[id] - Supprimer une planification
-export async function DELETE(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
+// PATCH /api/maintenances-planifiees/[id] — « Saisir la dernière réalisation »
+// { kilometrageDernier, derniereDate } : initialise le cycle en cours sans créer
+// de réparation (échéance recalculée = dernière réalisation + intervalles).
+export async function PATCH(request: NextRequest, { params }: Ctx) {
   try {
     const auth = await requireWrite();
     if (auth instanceof NextResponse) return auth;
 
-    const { id } = await params;
-    const maintenanceId = parseId(id);
+    const maintenanceId = parseId((await params).id);
+    const body = await readJsonObject(request);
+    const kilometrageDernier = reqInt(body.kilometrageDernier, "Kilométrage de la dernière réalisation", { min: 0 });
+    const derniereDate = pasDansLeFutur(
+      optDate(body.derniereDate, "Date de la dernière réalisation"),
+      "La date de la dernière réalisation"
+    );
+    if (kilometrageDernier <= 0 && !derniereDate) {
+      throw new ApiError("Indiquez le kilométrage ou la date de la dernière réalisation");
+    }
 
+    const updated = await prisma.$transaction(async (tx) => {
+      const plan = await tx.maintenancePlanifiee.findUnique({
+        where: { id: maintenanceId },
+        include: { camion: { select: { kilometrageActuel: true } } },
+      });
+      if (!plan) throw new ApiError("Planification introuvable", 404);
+      if (!estPlanActif(plan.statut)) throw new ApiError("Ce plan est clôturé : modifiez le plan actif");
+      if (kilometrageDernier > plan.camion.kilometrageActuel) {
+        throw new ApiError(
+          `La dernière réalisation ne peut pas dépasser le compteur du camion (${plan.camion.kilometrageActuel.toLocaleString("fr-FR")} km)`
+        );
+      }
+      const ech = echeanceDuCycle(
+        { frequenceKilometrage: plan.frequenceKilometrage, frequenceJours: plan.frequenceJours },
+        { kilometrage: kilometrageDernier, date: derniereDate },
+        { kilometrageCible: plan.kilometrageCible, dateLimite: plan.dateLimite }
+      );
+      const result = await tx.maintenancePlanifiee.update({
+        where: { id: maintenanceId },
+        data: {
+          kilometrageDernier,
+          derniereDate,
+          kilometrageCible: ech.kilometrageCible,
+          dateLimite: ech.dateLimite,
+          statut: "planifie",
+        },
+      });
+      if (plan.type === "vidange") await synchroniserVidangeCamion(tx, plan.camionId);
+      return result;
+    });
+
+    await logHistory(
+      "update",
+      "maintenance",
+      maintenanceId,
+      `Dernière réalisation ${updated.type} saisie : ${kilometrageDernier} km${derniereDate ? ` le ${derniereDate.toISOString().slice(0, 10)}` : ""}`,
+      auth.userId
+    );
+    return NextResponse.json(updated);
+  } catch (error) {
+    return handleApiError(error, "PATCH /api/maintenances-planifiees/[id]", "Erreur lors de la saisie de la dernière réalisation");
+  }
+}
+
+// DELETE /api/maintenances-planifiees/[id] — supprimer un plan
+export async function DELETE(request: NextRequest, { params }: Ctx) {
+  try {
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
+
+    const maintenanceId = parseId((await params).id);
     const maintenance = await prisma.maintenancePlanifiee.delete({
       where: { id: maintenanceId },
       select: { type: true },

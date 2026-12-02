@@ -26,13 +26,14 @@ import { StatusBadge } from "@/components/common/StatusBadge";
 import { useCanEdit } from "@/hooks/useRole";
 import { fetcher } from "@/lib/fetcher";
 import { km } from "@/lib/format";
+import { cn } from "@/lib/utils";
 import { CAMION_STATUTS, nomComplet } from "@/lib/labels";
 import { BudgetFlotteModal } from "./BudgetFlotteModal";
-import { BudgetCellule, EcheanceCellule, VehiculeVignette, VidangeCellule } from "./cells";
+import { BudgetCellule, EcheanceCellule, VehiculeVignette, VidangeCellule, toneText } from "./cells";
 import { CamionFormModal } from "./CamionFormModal";
 import { useCamionsEnVoyage } from "./hooks";
 import type { CamionListItem, CamionStatutAffiche } from "./types";
-import { aEcheanceProche, exporterCamionsCsv, prochaineEcheance, statutAffiche } from "./utils";
+import { aEcheanceProche, exporterCamionsCsv, libelleVidange, marqueModele, prochaineEcheance, statutAffiche, vidangeInfo } from "./utils";
 
 type FiltreStatut = "tous" | "en_service" | "en_mission" | "immobilises" | "hors_service";
 type Vue = "tableau" | "cartes";
@@ -94,7 +95,7 @@ export function CamionsList() {
       if (echeancesSeules && !aEcheanceProche(l)) return false;
       if (!q) return true;
       const texte = normaliser(
-        [l.immatriculation, l.immatriculation.replace(/\s/g, ""), l.marque, l.modele, l.numeroChassis, nomComplet(l.chauffeur)]
+        [l.immatriculation, l.immatriculation.replace(/\s/g, ""), marqueModele(l), l.numeroChassis, nomComplet(l.chauffeur)]
           .filter(Boolean)
           .join(" ")
       );
@@ -127,9 +128,15 @@ export function CamionsList() {
           <VehiculeVignette photo={c.photo} />
           <div className="min-w-0">
             <p className="whitespace-nowrap font-medium text-slate-900 dark:text-slate-100">{c.immatriculation}</p>
-            <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-              {[c.marque, c.modele].filter(Boolean).join(" ")}
-            </p>
+            {marqueModele(c) && (
+              <p className="truncate text-xs text-slate-500 dark:text-slate-400">{marqueModele(c)}</p>
+            )}
+            {/* Colonne vidange masquée sous lg : l'alerte reste visible sous l'immatriculation. */}
+            {vidangeInfo(c).tone !== "neutral" && (
+              <p className={cn("whitespace-nowrap text-xs lg:hidden", toneText[vidangeInfo(c).tone])}>
+                Vidange {vidangeInfo(c).statut === "a_renseigner" ? "à renseigner" : libelleVidange(vidangeInfo(c))}
+              </p>
+            )}
           </div>
         </div>
       ),
@@ -403,9 +410,9 @@ function CartesCamions({
                 <VehiculeVignette photo={c.photo} className="size-10" />
                 <div className="min-w-0">
                   <p className="font-medium text-slate-900 dark:text-slate-100">{c.immatriculation}</p>
-                  <p className="truncate text-xs text-slate-500 dark:text-slate-400">
-                    {[c.marque, c.modele].filter(Boolean).join(" ")}
-                  </p>
+                  {marqueModele(c) && (
+                    <p className="truncate text-xs text-slate-500 dark:text-slate-400">{marqueModele(c)}</p>
+                  )}
                 </div>
               </div>
               <StatusBadge map={CAMION_STATUTS} value={c.statutAffiche} />

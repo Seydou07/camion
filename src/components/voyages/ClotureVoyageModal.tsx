@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import {
   Button,
+  Checkbox,
   DetailList,
   FileDrop,
   Input,
@@ -15,6 +16,10 @@ import {
   useToast,
 } from "@/components/ui";
 import { api, uploadReceipt } from "@/lib/api-client";
+import { ChecklistControle } from "@/components/inspections/ChecklistControle";
+import { SignalementsOuvertsCamion } from "@/components/inspections/InspectionResume";
+import { GraviteBadge } from "@/components/signalements/badges";
+import { bilanSaisie, saisieVierge, versPayload } from "@/lib/inspection";
 import { dateHeure, duree, fcfa, km, litres as fmtLitres, nombre, toDateTimeLocal } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { usePrixLitre } from "./hooks";
@@ -63,7 +68,12 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
   const recusCarburant = usePendingFiles();
   const recusPeage = usePendingFiles();
 
-  const [etape, setEtape] = useState<"saisie" | "verification">("saisie");
+  const [etape, setEtape] = useState<"saisie" | "controle" | "verification">("saisie");
+  const [controle, setControle] = useState(saisieVierge);
+  const [notesControle, setNotesControle] = useState("");
+  const [tentativeControle, setTentativeControle] = useState(false);
+  const [immobiliser, setImmobiliser] = useState(false);
+  const bilanControle = bilanSaisie(controle);
   const [dateFin, setDateFin] = useState(() => toDateTimeLocal());
   const [kmArrivee, setKmArrivee] = useState("");
   const [carburant, setCarburant] = useState("");
@@ -131,6 +141,13 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
     event.preventDefault();
     setTentative(true);
     if (Object.keys(erreurs).length > 0) return;
+    setEtape("controle");
+  };
+
+  const verifierControle = (event: React.FormEvent) => {
+    event.preventDefault();
+    setTentativeControle(true);
+    if (!bilanControle.complet) return;
     setEtape("verification");
   };
 
@@ -152,6 +169,8 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
         notesRetour: notesRetour.trim() || null,
         recusCarburant: recusC,
         recusPeage: recusP,
+        inspectionRetour: versPayload(controle, notesControle),
+        immobiliser: bilanControle.critiques.length > 0 && immobiliser,
         panne: panne
           ? {
               description: panneDescription.trim(),
@@ -174,7 +193,10 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
       ]
         .filter(Boolean)
         .join(" · ");
-      toast.success(`Voyage ${voyage.numeroVoyage} clôturé`, resume);
+      toast.success(
+        `Voyage ${voyage.numeroVoyage} clôturé`,
+        bilanControle.defauts.length > 0 ? `${resume} · ${bilanControle.defauts.length} défaut(s) signalé(s)` : resume
+      );
       onClosed(resultat);
     } catch (error) {
       setErreurServeur(messageErreur(error, "La clôture a échoué."));
@@ -220,12 +242,21 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
           Annuler
         </Button>
         <Button type="submit" form={FORM_ID}>
+          Continuer vers le contrôle
+        </Button>
+      </>
+    ) : etape === "controle" ? (
+      <>
+        <Button type="button" variant="secondary" onClick={() => setEtape("saisie")}>
+          Retour
+        </Button>
+        <Button type="submit" form={FORM_ID}>
           Vérifier la clôture
         </Button>
       </>
     ) : (
       <>
-        <Button type="button" variant="secondary" onClick={() => setEtape("saisie")} disabled={submitting}>
+        <Button type="button" variant="secondary" onClick={() => setEtape("controle")} disabled={submitting}>
           Modifier la saisie
         </Button>
         <Button type="button" onClick={cloturer} loading={submitting}>
@@ -243,12 +274,49 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
       title={`Clôturer le voyage ${voyage.numeroVoyage}`}
       description={
         <span>
-          {voyage.camion?.immatriculation} · {voyage.destination} · étape {etape === "saisie" ? "1" : "2"} sur 2
+          {voyage.camion?.immatriculation} · {voyage.destination} · étape{" "}
+          {etape === "saisie" ? "1" : etape === "controle" ? "2" : "3"} sur 3
+          {etape === "controle" ? " : contrôle au retour" : ""}
         </span>
       }
       footer={footer}
     >
-      {etape === "saisie" ? (
+      {etape === "controle" ? (
+        <form id={FORM_ID} onSubmit={verifierControle} noValidate className="space-y-5">
+          <SignalementsOuvertsCamion camionId={voyage.camionId} />
+          <p className="text-[13px] text-slate-600 dark:text-slate-400">
+            Contrôlez le camion à son retour. Chaque défaut devient un signalement ; un défaut déjà signalé et non résolu est
+            complété, pas dupliqué.
+          </p>
+          <ChecklistControle value={controle} onChange={setControle} montrerManquants={tentativeControle} />
+          {tentativeControle && !bilanControle.complet && (
+            <p className="text-xs text-red-600 dark:text-red-400">
+              {bilanControle.total - bilanControle.renseignes} point(s) non renseigné(s) : marquez-les OK, Défaut ou N/A.
+            </p>
+          )}
+          <Textarea
+            label="Remarques du contrôle"
+            placeholder="Observations générales (facultatif)"
+            value={notesControle}
+            onChange={(e) => setNotesControle(e.target.value)}
+            rows={2}
+            maxLength={2000}
+          />
+          {bilanControle.critiques.length > 0 && (
+            <Notice tone="danger" title={`Défaut critique : ${bilanControle.critiques.map((c) => c.libelle).join(", ")}`}>
+              <div className="space-y-2">
+                <p>Le camion ne devrait pas repartir avant réparation.</p>
+                <Checkbox
+                  checked={immobiliser}
+                  onChange={(e) => setImmobiliser(e.target.checked)}
+                  label="Immobiliser le camion après la clôture"
+                  description="Son statut passe à « En panne » au lieu de « Disponible »."
+                />
+              </div>
+            </Notice>
+          )}
+        </form>
+      ) : etape === "saisie" ? (
         <form id={FORM_ID} onSubmit={verifier} noValidate className="space-y-6">
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-800/40">
             <DetailList
@@ -481,8 +549,27 @@ export function ClotureVoyageModal({ voyage, onClose, onClosed }: ClotureVoyageM
           {erreurServeur && <Notice tone="danger" title="Clôture impossible">{erreurServeur}</Notice>}
           <Notice tone="warning" title="Vérifiez avant de clôturer">
             La clôture est définitive : les frais sont imputés au budget du camion, le compteur passe à {km(kmN)} et
-            le camion redevient disponible.
+            le camion {immobiliser && bilanControle.critiques.length > 0 ? "est immobilisé (en panne)" : "redevient disponible"}.
           </Notice>
+          <Section title="Contrôle au retour">
+            {bilanControle.defauts.length === 0 ? (
+              <p className="text-sm text-emerald-700 dark:text-emerald-400">Conforme : aucun défaut relevé.</p>
+            ) : (
+              <ul className="divide-y divide-slate-100 rounded-lg border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
+                {bilanControle.defauts.map((p) => (
+                  <li key={p.code} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                    <span className="min-w-0">
+                      {p.libelle}
+                      {controle[p.code].commentaire.trim() && (
+                        <span className="text-slate-500 dark:text-slate-400"> · {controle[p.code].commentaire.trim()}</span>
+                      )}
+                    </span>
+                    <GraviteBadge gravite={controle[p.code].gravite} />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </Section>
           <Section title="Arrivée">
             <DetailList
               items={[

@@ -34,9 +34,23 @@ export interface DashboardData {
       documentId?: number;
     }[];
   };
+  signalements?: {
+    ouverts: number;
+    critiques: number;
+    items: {
+      id: number;
+      titre: string;
+      gravite: "mineure" | "majeure" | "critique";
+      statut: string;
+      dateSignalement: string;
+      camion: { id: number; immatriculation: string };
+    }[];
+  };
   maintenance: {
     total: number;
     enRetard: number;
+    aRenseigner: number;
+    aRenseignerItems: { id: number; camionId: number; immatriculation: string; type: string }[];
     items: {
       id: number | null;
       source: "planifiee" | "vidange_camion";

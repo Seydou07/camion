@@ -15,6 +15,8 @@ import {
   requireWrite,
 } from "@/lib/api";
 import { lireChampsChauffeur, verifierTitulaire } from "@/lib/chauffeur-input";
+import { changerTitulaireApprenti, changerTitulaireCamion } from "@/lib/affectations";
+import { INSPECTION_SELECT, SIGNALEMENT_INCLUDE } from "@/lib/signalements";
 
 export const dynamic = "force-dynamic";
 
@@ -40,10 +42,10 @@ export async function GET(
           orderBy: { createdAt: "desc" },
           take: 10,
         },
-        // 10 derniers voyages comme conducteur (vue légère)
+        // 20 derniers voyages comme conducteur (vue légère)
         voyages: {
           orderBy: { dateDebut: "desc" },
-          take: 10,
+          take: 20,
           select: {
             id: true,
             numeroVoyage: true,
@@ -56,7 +58,7 @@ export async function GET(
         },
         voyagesApprenti: {
           orderBy: { dateDebut: "desc" },
-          take: 10,
+          take: 20,
           select: {
             id: true,
             numeroVoyage: true,
@@ -65,7 +67,27 @@ export async function GET(
             dateDebut: true,
             dateFin: true,
             camion: { select: { id: true, immatriculation: true } },
+            chauffeur: { select: { id: true, nom: true, prenom: true } },
           },
+        },
+        // Historique des affectations (camion comme titulaire, titulaire comme apprenti)
+        affectations: {
+          orderBy: [{ debut: "desc" }, { id: "desc" }],
+          take: 50,
+          include: {
+            camion: { select: { id: true, immatriculation: true } },
+            titulaire: { select: { id: true, nom: true, prenom: true } },
+          },
+        },
+        inspections: {
+          orderBy: [{ date: "desc" }, { id: "desc" }],
+          take: 20,
+          select: INSPECTION_SELECT,
+        },
+        signalements: {
+          orderBy: [{ dateSignalement: "desc" }, { id: "desc" }],
+          take: 50,
+          include: SIGNALEMENT_INCLUDE,
         },
       },
     });
@@ -106,7 +128,10 @@ export async function PUT(
       : null;
 
     const chauffeur = await prisma.$transaction(async (tx) => {
-      const existant = await tx.chauffeur.findUnique({ where: { id: chauffeurId }, select: { id: true } });
+      const existant = await tx.chauffeur.findUnique({
+        where: { id: chauffeurId },
+        select: { id: true, titulaireId: true, camion: { select: { id: true } } },
+      });
       if (!existant) throw new ApiError("Chauffeur non trouvé", 404);
 
       if (changeTitulaire) {
@@ -115,22 +140,33 @@ export async function PUT(
       }
 
       const updated = await tx.chauffeur.update({ where: { id: chauffeurId }, data });
+      if (changeTitulaire && newTitulaireId !== existant.titulaireId) {
+        await changerTitulaireApprenti(tx, chauffeurId, newTitulaireId, auth.userId, "Modification de la fiche chauffeur");
+      }
 
       // Gestion de l'affectation du camion (un camion ↔ un titulaire)
-      if (changeCamion) {
+      if (changeCamion && camionId !== (existant.camion?.id ?? null)) {
         await tx.camion.updateMany({
           where: { chauffeurId },
           data: { chauffeurId: null },
         });
+        if (existant.camion) {
+          await changerTitulaireCamion(tx, existant.camion.id, null, auth.userId, "Chauffeur retiré du camion");
+        }
         if (camionId) {
           const camion = await tx.camion.findUnique({ where: { id: camionId }, select: { id: true } });
           if (!camion) throw new ApiError("Camion introuvable", 404);
           await tx.camion.update({ where: { id: camionId }, data: { chauffeurId } });
+          await changerTitulaireCamion(tx, camionId, chauffeurId, auth.userId, "Modification de la fiche chauffeur");
         }
       }
 
       // Réconciliation de la liste des apprentis rattachés à ce titulaire.
       if (apprentiIds) {
+        const avant = await tx.chauffeur.findMany({
+          where: { OR: [{ titulaireId: chauffeurId }, { id: { in: apprentiIds } }] },
+          select: { id: true, titulaireId: true },
+        });
         await tx.chauffeur.updateMany({
           where: { titulaireId: chauffeurId, id: { notIn: apprentiIds } },
           data: { titulaireId: null },
@@ -140,6 +176,14 @@ export async function PUT(
             where: { id: { in: apprentiIds } },
             data: { titulaireId: chauffeurId },
           });
+        }
+        for (const a of avant) {
+          const garde = apprentiIds.includes(a.id);
+          if (garde && a.titulaireId !== chauffeurId) {
+            await changerTitulaireApprenti(tx, a.id, chauffeurId, auth.userId, "Rattachement depuis la fiche du titulaire");
+          } else if (!garde && a.titulaireId === chauffeurId) {
+            await changerTitulaireApprenti(tx, a.id, null, auth.userId, "Détaché depuis la fiche du titulaire");
+          }
         }
       }
       return updated;

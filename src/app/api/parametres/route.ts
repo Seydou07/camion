@@ -22,6 +22,15 @@ const PARAMETRES_NUMERIQUES: Record<string, { min: number; max: number }> = {
   budget_annuel_global: { min: 0, max: 1e13 },
   prix_litre_diesel: { min: 0, max: 100_000 },
   prix_litre_super91: { min: 0, max: 100_000 },
+  // Contrôles carburant (src/lib/controles-carburant.ts, valeurs par défaut entre parenthèses)
+  carburant_tolerance_reservoir_pct: { min: 0, max: 50 }, // (5)
+  carburant_double_plein_heures: { min: 0, max: 48 }, // (2)
+  carburant_conso_hausse_pct: { min: 1, max: 200 }, // (15)
+  carburant_conso_baisse_pct: { min: 1, max: 90 }, // (30)
+  carburant_prix_ecart_pct: { min: 0, max: 100 }, // (5)
+  carburant_depassement_prevision_pct: { min: 0, max: 200 }, // (10)
+  carburant_coherence_montant_pct: { min: 0, max: 50 }, // (2)
+  carburant_conso_reference_defaut: { min: 0, max: 150 }, // (0 = aucune)
 };
 
 const CLE_VALIDE = /^[a-z0-9_]{1,64}$/;

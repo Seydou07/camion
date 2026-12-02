@@ -2,7 +2,7 @@
 
 import React from "react";
 import Link from "next/link";
-import { ArrowRight, Wrench } from "lucide-react";
+import { ArrowRight, History, Wrench } from "lucide-react";
 import { Button, DataTable, SegmentedControl, TableCard, Toolbar } from "@/components/ui";
 import type { Column } from "@/components/ui";
 import { StatusBadge } from "@/components/common/StatusBadge";
@@ -40,9 +40,19 @@ export function AlertesTab({ alertes, loading, canEdit, onVidange }: AlertesTabP
       header: <span className="sr-only">Action</span>,
       align: "right",
       render: (a) =>
-        a.type === "vidange" && canEdit ? (
-          <Button type="button" variant="ghost" size="sm" icon={<Wrench />} onClick={() => onVidange(a)}>
-            Enregistrer la vidange
+        (a.type === "vidange" || a.type === "entretien") && canEdit ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            icon={a.statutEcheance === "a_renseigner" ? <History /> : <Wrench />}
+            onClick={() => onVidange(a)}
+          >
+            {a.statutEcheance === "a_renseigner"
+              ? "Saisir la dernière réalisation"
+              : a.type === "vidange"
+                ? "Enregistrer la vidange"
+                : "Enregistrer l'entretien"}
           </Button>
         ) : (
           <Link
@@ -70,7 +80,7 @@ export function AlertesTab({ alertes, loading, canEdit, onVidange }: AlertesTabP
           ]}
         />
         <p className="text-[13px] text-slate-500 dark:text-slate-400 sm:ml-auto">
-          Vidanges, assurances et visites techniques, selon les seuils des paramètres.
+          Plan d&apos;entretien, assurances, visites techniques et CNIB, selon les seuils des paramètres.
         </p>
       </Toolbar>
       <DataTable

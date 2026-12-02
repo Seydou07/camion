@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { supprimerRelevesSource } from "@/lib/compteur";
 import { prisma } from "@/lib/prisma";
 import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
@@ -14,6 +15,7 @@ import {
   handleApiError,
   idList,
   optDate,
+  optEnum,
   optId,
   optInt,
   optNumber,
@@ -31,6 +33,14 @@ import { lirePieces } from "@/lib/reparation-input";
 import { TYPES_MOUVEMENTS_REELS, syntheseCarburantVoyage } from "@/lib/budget";
 import { formatMontant } from "@/lib/format";
 import { verifierDisponibilite } from "@/lib/voyage-rules";
+import { CATEGORIES_SIGNALEMENT, GRAVITES } from "@/lib/inspection";
+import {
+  INSPECTION_SELECT,
+  SIGNALEMENT_INCLUDE,
+  creerInspection,
+  lireInspectionPayload,
+  type SignalementCree,
+} from "@/lib/signalements";
 
 export const dynamic = "force-dynamic";
 
@@ -103,7 +113,23 @@ export async function GET(
         })
       : null;
 
-    return NextResponse.json(await signerUrlsStockage({ ...voyage, reparationPanne }));
+    // Contrôles (départ / retour) et signalements rattachés au voyage.
+    const [inspections, signalements] = await Promise.all([
+      prisma.inspection.findMany({
+        where: { voyageId: id },
+        select: INSPECTION_SELECT,
+        orderBy: [{ date: "asc" }, { id: "asc" }],
+      }),
+      prisma.signalement.findMany({
+        where: { voyageId: id },
+        include: SIGNALEMENT_INCLUDE,
+        orderBy: [{ dateSignalement: "asc" }, { id: "asc" }],
+      }),
+    ]);
+
+    return NextResponse.json(
+      await signerUrlsStockage({ ...voyage, reparationPanne, inspections, signalements })
+    );
   } catch (error) {
     return handleApiError(error, "GET /api/voyages/[id]", "Erreur lors de la récupération du voyage");
   }
@@ -165,6 +191,8 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
   const panne = panneRaw
     ? {
         description: reqString(panneRaw.description, "Description de la panne", 5000),
+        categorie: optEnum(panneRaw.categorie, CATEGORIES_SIGNALEMENT, "Catégorie de la panne", "autre"),
+        gravite: optEnum(panneRaw.gravite, GRAVITES, "Gravité de la panne", "majeure"),
         garage: optString(panneRaw.garage, 200) || "Panne en route",
         mainOeuvreCout:
           optNumber(panneRaw.mainOeuvreCout, "Main d'œuvre (panne)", { min: 0 }) ?? 0,
@@ -181,6 +209,10 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
         ),
       }
     : null;
+  // Contrôle au retour (check-list) et immobilisation explicite après clôture.
+  const inspectionRetour = lireInspectionPayload(body.inspectionRetour, "Contrôle au retour");
+  const immobiliser = body.immobiliser === true;
+
   const panneTotal = panne
     ? panne.mainOeuvreCout + panne.pieces.reduce((s, p) => s + p.quantite * p.prixUnitaire, 0)
     : 0;
@@ -329,8 +361,9 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
       await recalculerTotauxCarburant(carburantId, tx);
     }
 
+    const signalements: SignalementCree[] = [];
     if (panne) {
-      await tx.reparation.create({
+      const reparationPanne = await tx.reparation.create({
         data: {
           camionId: voyageExistant.camionId,
           date: dateFinVoyage,
@@ -346,6 +379,47 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
           piecesChangees: { create: panne.pieces },
         },
       });
+      // La panne est tracée comme un signalement (source « voyage »), déjà résolu
+      // par la réparation faite en route.
+      const s = await tx.signalement.create({
+        data: {
+          camionId: voyageExistant.camionId,
+          voyageId: id,
+          chauffeurId: voyageExistant.chauffeurId,
+          reparationId: reparationPanne.id,
+          titre: "Panne en route",
+          description: panne.description,
+          categorie: panne.categorie,
+          gravite: panne.gravite,
+          statut: "resolu",
+          source: "voyage",
+          kilometrage: kmArrivee,
+          dateSignalement: dateFinVoyage,
+          dateResolution: dateFinVoyage,
+          noteResolution: `Réparée en route (${panne.garage}).`,
+          utilisateurId: userId,
+        },
+      });
+      signalements.push({ id: s.id, titre: s.titre, gravite: s.gravite, nouveau: true });
+    }
+
+    let inspectionCreee: { id: number; conforme: boolean } | null = null;
+    if (inspectionRetour) {
+      const controle = await creerInspection(tx, {
+        camionId: voyageExistant.camionId,
+        type: "retour",
+        inspection: inspectionRetour,
+        voyageId: id,
+        numeroVoyage: voyageExistant.numeroVoyage,
+        chauffeurId: voyageExistant.chauffeurId,
+        date: dateFinVoyage,
+        kilometrage: kmArrivee,
+        utilisateurId: userId,
+        // Relevé déjà fait par l'arrivée du voyage.
+        enregistrerCompteur: false,
+      });
+      inspectionCreee = { id: controle.inspection.id, conforme: controle.inspection.conforme };
+      signalements.push(...controle.signalements);
     }
 
     // Reçus péage → documents liés au voyage
@@ -366,7 +440,12 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
     }
 
     // Compteur : avance seulement (jamais de recul) + maintenances en retard.
-    await avancerKilometrage(voyageExistant.camionId, kmArrivee, tx);
+    await avancerKilometrage(voyageExistant.camionId, kmArrivee, tx, {
+      source: "voyage_arrivee",
+      sourceId: id,
+      date: dateFinVoyage,
+      utilisateurId: userId,
+    });
     await recalculerBudgetCamion(voyageExistant.camionId, tx);
 
     // Camion → en_service si aucun autre voyage actif
@@ -378,6 +457,10 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
         where: { id: voyageExistant.camionId, statut: { in: ["en_attente", "en_mission"] } },
         data: { statut: "en_service" },
       });
+    }
+    // Immobilisation demandée explicitement (défaut critique constaté au retour).
+    if (immobiliser) {
+      await tx.camion.update({ where: { id: voyageExistant.camionId }, data: { statut: "en_panne" } });
     }
 
     const distanceParcourue = kmArrivee - voyageExistant.kilometrageDepart;
@@ -391,9 +474,14 @@ async function cloturerVoyage(id: number, body: Record<string, unknown>, userId:
 
     return {
       numeroVoyage: voyageExistant.numeroVoyage,
+      signalements,
+      inspection: inspectionCreee,
+      immobiliser,
       response: {
         id,
         statut: "CLOTURE",
+        inspection: inspectionCreee,
+        signalements,
         kilometrageDepart: voyageExistant.kilometrageDepart,
         kilometrageArrivee: kmArrivee,
         distanceParcourue,
@@ -432,15 +520,20 @@ export async function PUT(
     const body = await readJsonObject(request);
 
     if (body.action === "terminer") {
-      const { numeroVoyage, response } = await cloturerVoyage(id, body, auth.userId);
+      const { numeroVoyage, response, signalements, inspection, immobiliser } = await cloturerVoyage(id, body, auth.userId);
       const s = response.synthese;
       await logHistory(
         "update",
         "voyage",
         id,
-        `Clôture du voyage ${numeroVoyage} : coût réel ${formatMontant(s.totalReel)}, ${s.litresConsommes ?? 0} L, ${response.distanceParcourue} km`,
+        `Clôture du voyage ${numeroVoyage} : coût réel ${formatMontant(s.totalReel)}, ${s.litresConsommes ?? 0} L, ${response.distanceParcourue} km${
+          inspection ? ` · contrôle au retour ${inspection.conforme ? "conforme" : "avec défauts"}` : ""
+        }${immobiliser ? " · camion immobilisé" : ""}`,
         auth.userId
       );
+      for (const sg of signalements.filter((x) => x.nouveau)) {
+        await logHistory("create", "signalement", sg.id, `Signalement créé à la clôture du voyage ${numeroVoyage} : ${sg.titre} (${sg.gravite})`, auth.userId);
+      }
       return NextResponse.json(response);
     }
 
@@ -541,6 +634,8 @@ export async function DELETE(
       }
 
       await tx.voyage.delete({ where: { id } });
+      await supprimerRelevesSource(tx, "voyage_depart", id);
+      await supprimerRelevesSource(tx, "voyage_arrivee", id);
 
       // Libère le camion s'il n'a plus de voyage en cours
       const actifs = await tx.voyage.count({

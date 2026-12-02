@@ -61,3 +61,52 @@ fichier absent ; trois noms de produit coexistaient.
 `src/config/brand.ts`. Règles dans `docs/ui-guidelines.md`.
 
 **Conséquences.** Changer de logo ou de couleur se fait en un seul endroit.
+
+## 2026-12-02 — Modèle de suivi de flotte (référence : Fleetio, Samsara)
+
+**Contexte.** Deux mécanismes de vidange se contredisaient (champs du camion et
+plan d'entretien), le compteur n'avait pas d'historique, la consommation était
+déduite du prix, et les défauts constatés n'étaient suivis nulle part.
+
+**Décision.**
+- *Compteur* : chaque kilométrage saisi est un relevé historisé (`ReleveCompteur`,
+  `src/lib/compteur.ts`) ; le compteur ne recule jamais sauf correction admin.
+- *Entretien* : une seule source, le plan (`MaintenancePlanifiee`), intervalle
+  en km et/ou en jours, échéance = la première atteinte ; statut calculé à la
+  lecture (à jour, bientôt, en retard, à renseigner). Les champs vidange du
+  camion sont recopiés depuis le plan pour compatibilité.
+- *Carburant* : plein complet / partiel ; consommation de plein complet à plein
+  complet (les partiels s'ajoutent au segment suivant) ; référence = médiane
+  des 5 derniers segments ; contrôles anti-fraude côté serveur
+  (`src/lib/controles-carburant.ts`), seuils dans les paramètres.
+- *Contrôle → signalement → réparation* : check-list au départ et au retour de
+  chaque voyage ; chaque défaut devient un `Signalement` suivi jusqu'à la
+  réparation, résolu automatiquement quand celle-ci est terminée.
+- *Affectations* : historique titulaire ↔ camion et apprenti ↔ titulaire.
+- *Chronologie* : vue unique de tout ce qui arrive à un camion.
+
+**Conséquences.** Migration `20261202100000_coherence_flotte` avec reprise des
+données existantes (affectations, relevés, fusion des vidanges).
+
+## 2026-12-02 — Déploiement sur une base créée par `db push`
+
+**Contexte.** La production a été construite avec `prisma db push`. Le passage
+à `prisma migrate deploy` (commit du 7 septembre) échouait sur une base sans
+historique de migrations : tous les déploiements étaient bloqués.
+
+**Décision.** `scripts/deploy-migrations.mjs` (appelé par `vercel-build`)
+déclare appliquées les migrations dont les objets existent déjà (repères SQL),
+puis lance `migrate deploy`, puis vérifie l'écart avec le schéma. Aucune
+commande destructive. Testé sur une copie de la production du 4 septembre.
+
+**Conséquences.** Ajouter un repère dans `REPERES` pour chaque nouvelle
+migration qui pourrait déjà exister en base.
+
+## 2026-12-02 — Réactivité
+
+**Décision.** Structure de page affichée sans attendre la session ; squelette
+instantané au changement de page (`loading.tsx`) ; cache SWR global sans
+rechargement au retour sur l'onglet ; cache de 30 s des comptes côté API
+(vidé à chaque modification) ; cache des liens signés (45 min) ;
+`connection_limit=1` sur le pooler Supabase. `/api/sante` (admin) mesure la
+latence et conseille la région Vercel la plus proche de la base.

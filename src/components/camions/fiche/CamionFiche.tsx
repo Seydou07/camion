@@ -16,16 +16,28 @@ import { cn } from "@/lib/utils";
 import { CamionFormModal } from "../CamionFormModal";
 import { StatutModal } from "../StatutModal";
 import type { CamionDetail, DossierCarburant, Reparation, Voyage } from "../types";
-import { statutAffiche } from "../utils";
+import { marqueModele, statutAffiche } from "../utils";
+import { DerniereRealisationModal } from "@/components/maintenance/DerniereRealisationModal";
+import { SignalementsCamion } from "@/components/signalements/SignalementsCamion";
+import { ChronologieCamion } from "@/components/chronologie/ChronologieCamion";
 import { BandeauEcheances } from "./BandeauEcheances";
-import { calculerIndicateurs } from "./indicateurs";
+import { calculerIndicateurs, type AnalyseCarburantCamion } from "./indicateurs";
 import { OngletCarburant } from "./OngletCarburant";
+import { OngletCompteur } from "./OngletCompteur";
 import { OngletDocuments } from "./OngletDocuments";
 import { OngletMaintenance } from "./OngletMaintenance";
 import { OngletVoyages } from "./OngletVoyages";
 import { OngletVueEnsemble } from "./OngletVueEnsemble";
 
-type Onglet = "ensemble" | "voyages" | "carburant" | "maintenance" | "documents";
+type Onglet =
+  | "ensemble"
+  | "voyages"
+  | "carburant"
+  | "maintenance"
+  | "compteur"
+  | "signalements"
+  | "historique"
+  | "documents";
 
 const TYPES_PHOTO = ["image/jpeg", "image/png", "image/webp"];
 
@@ -42,6 +54,11 @@ export function CamionFiche({ id }: { id: string }) {
   const voyages = useSWR<Voyage[]>(valide ? `/api/voyages?camionId=${id}` : null, fetcher);
   const carburants = useSWR<DossierCarburant[]>(valide ? `/api/carburant?camionId=${id}` : null, fetcher);
   const reparations = useSWR<Reparation[]>(valide ? `/api/reparations?camionId=${id}` : null, fetcher);
+  // Même source que l'écran Carburant (consommation par pleins), partagée avec l'onglet Carburant.
+  const analyseCarburant = useSWR<{ camions: AnalyseCarburantCamion[] }>(
+    valide ? `/api/carburant/analyse?camionId=${id}` : null,
+    fetcher
+  );
 
   const [onglet, setOnglet] = useState<Onglet>("ensemble");
   const [edition, setEdition] = useState(false);
@@ -49,14 +66,15 @@ export function CamionFiche({ id }: { id: string }) {
   const [suppression, setSuppression] = useState(false);
   const [suppressionEnCours, setSuppressionEnCours] = useState(false);
   const [photoEnvoi, setPhotoEnvoi] = useState(false);
+  const [saisieVidange, setSaisieVidange] = useState(false);
   const photoInput = useRef<HTMLInputElement>(null);
 
   const voyagesListe = useMemo(() => liste<Voyage>(voyages.data), [voyages.data]);
   const carburantsListe = useMemo(() => liste<DossierCarburant>(carburants.data), [carburants.data]);
   const reparationsListe = useMemo(() => liste<Reparation>(reparations.data), [reparations.data]);
   const indicateurs = useMemo(
-    () => calculerIndicateurs(voyagesListe, carburantsListe, reparationsListe),
-    [voyagesListe, carburantsListe, reparationsListe]
+    () => calculerIndicateurs(voyagesListe, carburantsListe, reparationsListe, analyseCarburant.data?.camions?.[0]),
+    [voyagesListe, carburantsListe, reparationsListe, analyseCarburant.data]
   );
 
   const camion = detail.data;
@@ -180,7 +198,7 @@ export function CamionFiche({ id }: { id: string }) {
   const statut = statutAffiche(camion, enVoyage);
   const peutDemarrer = canEdit && statut === "en_service";
   const caracteristiques = [
-    [camion.marque, camion.modele].filter(Boolean).join(" "),
+    marqueModele(camion),
     camion.annee ? String(camion.annee) : null,
     `${nombre(camion.capaciteTonnes, 1)} t`,
   ]
@@ -192,6 +210,9 @@ export function CamionFiche({ id }: { id: string }) {
     { value: "voyages", label: "Voyages", count: voyages.data ? voyagesListe.length : undefined },
     { value: "carburant", label: "Carburant", count: carburants.data ? carburantsListe.length : undefined },
     { value: "maintenance", label: "Maintenance et réparations", count: reparations.data ? reparationsListe.length : undefined },
+    { value: "compteur", label: "Compteur" },
+    { value: "signalements", label: "Signalements" },
+    { value: "historique", label: "Historique" },
     ...(canEdit ? [{ value: "documents" as const, label: "Documents" }] : []),
   ];
 
@@ -302,6 +323,7 @@ export function CamionFiche({ id }: { id: string }) {
           camion={camion}
           indicateurs={indicateurs}
           chargement={voyages.isLoading || carburants.isLoading || reparations.isLoading}
+          onSaisirVidange={canEdit && camion.planVidange ? () => setSaisieVidange(true) : undefined}
         />
       )}
       {onglet === "voyages" && (
@@ -326,7 +348,34 @@ export function CamionFiche({ id }: { id: string }) {
           onChange={rafraichir}
         />
       )}
+      {onglet === "compteur" && (
+        <OngletCompteur
+          camionId={camion.id}
+          immatriculation={camion.immatriculation}
+          canEdit={canEdit}
+          onChange={() => void detail.mutate()}
+        />
+      )}
+      {onglet === "signalements" && <SignalementsCamion camionId={camion.id} />}
+      {onglet === "historique" && <ChronologieCamion camionId={camion.id} />}
       {onglet === "documents" && canEdit && <OngletDocuments camionId={camion.id} immatriculation={camion.immatriculation} />}
+
+      <DerniereRealisationModal
+        plan={
+          saisieVidange && camion.planVidange
+            ? {
+                ...camion.planVidange,
+                immatriculation: camion.immatriculation,
+                kilometrageActuel: camion.kilometrageActuel,
+              }
+            : null
+        }
+        onClose={() => setSaisieVidange(false)}
+        onSaved={() => {
+          setSaisieVidange(false);
+          void detail.mutate();
+        }}
+      />
 
       {edition && (
         <CamionFormModal

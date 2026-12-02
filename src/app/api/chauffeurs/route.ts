@@ -14,6 +14,7 @@ import {
   requireWrite,
 } from "@/lib/api";
 import { lireChampsChauffeur, verifierTitulaire } from "@/lib/chauffeur-input";
+import { changerTitulaireApprenti, changerTitulaireCamion } from "@/lib/affectations";
 
 export const dynamic = "force-dynamic";
 
@@ -81,12 +82,15 @@ export async function POST(request: NextRequest) {
       const created = await tx.chauffeur.create({
         data: { ...(data as Prisma.ChauffeurUncheckedCreateInput), titulaireId },
       });
+      // Historique des affectations (apprenti / titulaire, titulaire / camion).
+      if (titulaireId) await changerTitulaireApprenti(tx, created.id, titulaireId, auth.userId, "Création du chauffeur");
 
       // Si un camionId est fourni, lier ce camion au nouveau chauffeur (comme titulaire)
       if (camionId) {
         const camion = await tx.camion.findUnique({ where: { id: camionId }, select: { id: true } });
         if (!camion) throw new ApiError("Camion introuvable", 404);
         await tx.camion.update({ where: { id: camionId }, data: { chauffeurId: created.id } });
+        await changerTitulaireCamion(tx, camionId, created.id, auth.userId, "Création du chauffeur");
       }
 
       // Rattacher directement des apprentis à ce nouveau titulaire, le cas échéant
@@ -95,6 +99,9 @@ export async function POST(request: NextRequest) {
           where: { id: { in: apprentiIds } },
           data: { titulaireId: created.id },
         });
+        for (const apprentiId of apprentiIds) {
+          await changerTitulaireApprenti(tx, apprentiId, created.id, auth.userId, "Rattachement au nouveau titulaire");
+        }
       }
       return created;
     });

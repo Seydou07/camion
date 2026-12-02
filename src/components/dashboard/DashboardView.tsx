@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import useSWR from "swr";
 import { useSession } from "next-auth/react";
-import { ArrowRight, BarChart3, Boxes, CalendarClock, Plus, RefreshCw, Route, Wrench } from "lucide-react";
+import { AlertTriangle, ArrowRight, BarChart3, Boxes, CalendarClock, Plus, RefreshCw, Route, Wrench } from "lucide-react";
 import { Badge, Button, Card, CardHeader, EmptyState, PageHeader, Progress, Skeleton, StatCard } from "@/components/ui";
 import { useCanEdit } from "@/hooks/useRole";
 import { fetcher } from "@/lib/fetcher";
@@ -302,12 +302,23 @@ export function DashboardView() {
             <div className="p-5">
               <Skeleton className="h-24 w-full" />
             </div>
-          ) : !d || d.maintenance.items.length === 0 ? (
+          ) : !d || (d.maintenance.items.length === 0 && d.maintenance.aRenseigner === 0) ? (
             <ListeVide>Aucun entretien à prévoir à court terme.</ListeVide>
+          ) : d.maintenance.items.length === 0 ? (
+            <ListeVide>Aucun entretien en retard ou proche.</ListeVide>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800">
               {d.maintenance.items.slice(0, 8).map((m, i) => {
                 const enRetard = m.kmRestants < 0 || (m.joursRestants !== null && m.joursRestants < 0);
+                // Échéance la plus pressante : date si l'entretien n'est suivi qu'à la date.
+                const parDate = m.motif === "date" || (m.joursRestants !== null && !m.kilometrageCible);
+                const reste = parDate
+                  ? m.joursRestants! < 0
+                    ? `dépassée de ${-m.joursRestants!} j`
+                    : `dans ${m.joursRestants} j`
+                  : m.kmRestants < 0
+                    ? `dépassée de ${km(-m.kmRestants)}`
+                    : `encore ${km(m.kmRestants)}`;
                 return (
                   <li key={`${m.camionId}-${m.type}-${i}`}>
                     <Link href={`/camions/${m.camionId}`} className="flex items-center gap-3 px-5 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50">
@@ -317,12 +328,13 @@ export function DashboardView() {
                           {TYPES_REPARATION[m.type] ?? m.type} · {m.immatriculation}
                         </p>
                         <p className="text-xs text-slate-500">
-                          Échéance {km(m.kilometrageCible)}
-                          {m.dateLimite ? ` ou ${dateCourte(m.dateLimite)}` : ""}
+                          Échéance {[m.kilometrageCible ? km(m.kilometrageCible) : null, m.dateLimite ? dateCourte(m.dateLimite) : null]
+                            .filter(Boolean)
+                            .join(" ou ")}
                         </p>
                       </div>
                       <span className={cn("tabular shrink-0 text-xs font-medium", enRetard ? "text-red-700 dark:text-red-400" : "text-amber-700 dark:text-amber-400")}>
-                        {m.kmRestants < 0 ? `dépassée de ${km(-m.kmRestants)}` : `encore ${km(m.kmRestants)}`}
+                        {reste}
                       </span>
                     </Link>
                   </li>
@@ -330,11 +342,58 @@ export function DashboardView() {
               })}
             </ul>
           )}
+          {d && d.maintenance.aRenseigner > 0 && (
+            <Link
+              href="/maintenance"
+              className="flex items-center gap-2 border-t border-slate-100 bg-amber-50/60 px-5 py-2.5 text-[13px] text-amber-900 hover:bg-amber-50 dark:border-slate-800 dark:bg-amber-950/30 dark:text-amber-200"
+            >
+              <CalendarClock className="size-4 shrink-0" />
+              {d.maintenance.aRenseigner} entretien{d.maintenance.aRenseigner > 1 ? "s" : ""} sans dernière réalisation connue : à renseigner pour activer le suivi.
+            </Link>
+          )}
           <Link href="/maintenance" className="block border-t border-slate-100 px-5 py-2.5 text-center text-[13px] font-medium text-brand-700 hover:bg-slate-50 dark:border-slate-800 dark:text-brand-400">
             Ouvrir le plan d&apos;entretien
           </Link>
         </Card>
       </div>
+
+      {/* Défauts signalés (contrôles, chauffeurs, atelier) */}
+      {d && d.signalements && d.signalements.ouverts > 0 && (
+        <Card>
+          <CardHeader
+            title="Défauts signalés"
+            description="Relevés aux contrôles de départ et de retour ou par les chauffeurs, en attente de réparation."
+            action={
+              <div className="flex items-center gap-2">
+                {d.signalements.critiques > 0 && <Badge tone="danger">{d.signalements.critiques} critique{d.signalements.critiques > 1 ? "s" : ""}</Badge>}
+                <Link href="/signalements" className="text-[13px] font-medium text-brand-700 hover:underline dark:text-brand-400">
+                  Tous les signalements
+                </Link>
+              </div>
+            }
+          />
+          <ul className="grid grid-cols-1 divide-y divide-slate-100 dark:divide-slate-800 lg:grid-cols-2 lg:divide-y-0">
+            {d.signalements.items.map((sg) => (
+              <li key={sg.id} className="lg:border-b lg:border-slate-100 lg:dark:border-slate-800">
+                <Link href={`/signalements?id=${sg.id}`} className="flex items-center gap-3 px-5 py-2.5 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                  <AlertTriangle
+                    className={cn(
+                      "size-4 shrink-0",
+                      sg.gravite === "critique" ? "text-red-600" : sg.gravite === "majeure" ? "text-amber-600" : "text-slate-400"
+                    )}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm text-slate-900 dark:text-slate-100">{sg.titre}</p>
+                    <p className="text-xs text-slate-500">
+                      {sg.camion.immatriculation} · {sg.statut === "en_cours" ? "en réparation" : "ouvert"} depuis le {dateCourte(sg.dateSignalement)}
+                    </p>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
 
       {/* Budgets + stock */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">

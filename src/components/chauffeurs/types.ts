@@ -1,4 +1,5 @@
 /** Types des réponses de /api/chauffeurs, /api/camions et /api/voyages utilisés par le module. */
+import type { Inspection, Signalement } from "@/components/signalements/types";
 
 export interface PersonneRef {
   id: number;
@@ -68,4 +69,36 @@ export interface ChauffeurPayload {
   titulaireId: number | null;
   camionId: number | null;
   apprentiIds: number[];
+}
+
+/** Voyage dans la fiche détaillée (GET /api/chauffeurs/[id]). */
+export interface VoyageChauffeur {
+  id: number;
+  numeroVoyage: string;
+  destination: string;
+  statut: string;
+  dateDebut: string;
+  dateFin: string | null;
+  camion: { id: number; immatriculation: string } | null;
+  chauffeur?: PersonneRef | null;
+}
+
+export interface AffectationChauffeur {
+  id: number;
+  role: "titulaire" | "apprenti" | string;
+  debut: string;
+  fin: string | null;
+  motif: string | null;
+  camion: { id: number; immatriculation: string } | null;
+  titulaire: PersonneRef | null;
+}
+
+/** GET /api/chauffeurs/[id] (champs utilisés par la fiche). */
+export interface ChauffeurDetail {
+  id: number;
+  voyages: VoyageChauffeur[];
+  voyagesApprenti: VoyageChauffeur[];
+  affectations: AffectationChauffeur[];
+  inspections: Inspection[];
+  signalements: Signalement[];
 }

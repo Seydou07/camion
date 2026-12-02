@@ -174,6 +174,8 @@ function ReparationForm({ onClose, onSuccess, initialData, prefill, camions, car
   const [submitting, setSubmitting] = React.useState(false);
 
   const isEdit = !!initialData;
+  /** Plan d'entretien réalisé par cette réparation (« Marquer réalisée »). */
+  const planLie = !isEdit ? (prefill?.maintenancePlanifieeId ?? null) : null;
 
   // Articles du magasin : une pièce prise en stock en sort automatiquement.
   const { data: articlesStock } = useSWR<ArticleStockLite[]>("/api/stock/articles?actif=true", fetcher);
@@ -311,6 +313,7 @@ function ReparationForm({ onClose, onSuccess, initialData, prefill, camions, car
       mainOeuvreCout: mainOeuvre,
       mainOeuvreSource: form.mainOeuvreSource,
       carteCarburantId: carteRequise ? Number(form.carteCarburantId) : null,
+      ...(planLie ? { maintenancePlanifieeId: planLie } : {}),
       piecesChangees: lignesRemplies.map((p) => ({
         nom: p.nom.trim(),
         quantite: Math.round(toNum(p.quantite)),
@@ -447,7 +450,19 @@ function ReparationForm({ onClose, onSuccess, initialData, prefill, camions, car
               error={errors.kilometrage}
               hint={typeof kmActuel === "number" ? `Compteur actuel : ${formatKm(kmActuel)}` : undefined}
             />
-            <Select label="Statut *" value={form.statut} onChange={(v) => set("statut", v)} options={STATUT_OPTIONS} />
+            <Select
+              label="Statut *"
+              value={form.statut}
+              onChange={(v) => set("statut", v)}
+              options={STATUT_OPTIONS}
+              hint={
+                planLie
+                  ? form.statut === "terminee"
+                    ? "Clôt l'entretien planifié et programme le cycle suivant."
+                    : "L'entretien planifié sera clôturé quand la réparation sera terminée."
+                  : undefined
+              }
+            />
           </div>
         </Section>
 

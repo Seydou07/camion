@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { ApiError, handleApiError, parseId, readJsonObject, requireAdmin } from "@/lib/api";
+import { ApiError, handleApiError, invaliderCacheUtilisateur, parseId, readJsonObject, requireAdmin } from "@/lib/api";
 import {
   BCRYPT_ROUNDS,
   PUBLIC_USER_FIELDS,
@@ -92,6 +92,7 @@ export async function PUT(
       });
     });
 
+    invaliderCacheUtilisateur(user.id);
     await logHistory("update", "user", user.id, `Modification de l'utilisateur ${user.name}`, auth.userId);
     if (passwordChange) {
       await logHistory("update", "user", user.id, `Changement du mot de passe de ${user.name}`, auth.userId);
@@ -133,6 +134,7 @@ export async function DELETE(
       return u;
     });
 
+    invaliderCacheUtilisateur(userId);
     await logHistory("delete", "user", userId, `Suppression de l'utilisateur ${userToDelete.name}`, auth.userId);
 
     return NextResponse.json({ success: true });
