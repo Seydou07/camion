@@ -100,6 +100,14 @@ async function main() {
 }
 
 main().catch(async (e) => {
+  const message = String(e?.message ?? e);
+  if (/tenant\/user .* not found|ENOTFOUND|getaddrinfo|Can't reach database server|P1001/i.test(message)) {
+    console.error(
+      "[migrations] Base de données injoignable. Vérifiez sur supabase.com que le projet existe et n'est pas en pause " +
+        "(un projet gratuit est mis en pause après une période d'inactivité : bouton « Restore »), " +
+        "puis que DATABASE_URL et DIRECT_URL dans Vercel pointent vers ce projet."
+    );
+  }
   console.error("[migrations] Échec :", e);
   await prisma.$disconnect().catch(() => {});
   process.exit(1);
