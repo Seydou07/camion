@@ -94,3 +94,43 @@ export function formatBudgetError(
   const restant = Math.max(0, dotation - consomme);
   return `Budget véhicule insuffisant. Dotation annuelle : ${Math.round(dotation).toLocaleString("fr-FR")} F, consommé : ${Math.round(consomme).toLocaleString("fr-FR")} F, restant : ${Math.round(restant).toLocaleString("fr-FR")} F, opération : ${Math.round(ajout).toLocaleString("fr-FR")} F.`;
 }
+
+/**
+ * Prévision totale d'un dossier carburant : prévision saisie à la création du
+ * voyage + mouvements de type PREVISION ajoutés ensuite. Règle unique utilisée
+ * par les totaux du dossier, la fiche PDF et les rapports.
+ */
+export function previsionDossier(
+  previsionVoyage: number,
+  mouvements: { typeOperation: string; montant: number }[]
+): number {
+  return (
+    (previsionVoyage || 0) +
+    mouvements
+      .filter((m) => m.typeOperation === "PREVISION")
+      .reduce((s, m) => s + m.montant, 0)
+  );
+}
+
+/** Types de mouvements carburant correspondant à des dépenses réelles. */
+export const TYPES_MOUVEMENTS_REELS = ["DEPENSE", "COMPLEMENT", "AJUSTEMENT"];
+
+/**
+ * Synthèse carburant d'un voyage, à partir de TOUS les mouvements de son dossier
+ * (tickets pendant le voyage + dépense de clôture + ajustements).
+ * L'écart carburant compare le réel carburant à la seule prévision carburant.
+ */
+export function syntheseCarburantVoyage(
+  previsionVoyage: number,
+  mouvements: { typeOperation: string; montant: number; litres?: number | null }[]
+) {
+  const reels = mouvements.filter((m) => TYPES_MOUVEMENTS_REELS.includes(m.typeOperation));
+  const coutCarburantReel = reels.reduce((s, m) => s + m.montant, 0);
+  const previsionCarburant = previsionDossier(previsionVoyage, mouvements);
+  return {
+    previsionCarburant,
+    coutCarburantReel,
+    litresAchetes: reels.reduce((s, m) => s + (m.litres || 0), 0),
+    ecartCarburant: previsionCarburant > 0 ? coutCarburantReel - previsionCarburant : null,
+  };
+}

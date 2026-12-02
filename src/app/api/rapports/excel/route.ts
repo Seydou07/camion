@@ -2,37 +2,35 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import ExcelJS from "exceljs";
 import type { Prisma } from "@prisma/client";
+import { handleApiError, requireAuth } from "@/lib/api";
+import { filtreDatesRapport, lireParametresRapport } from "@/lib/rapports";
+import { BRAND_LABEL, BRAND_PRIMARY_ARGB } from "@/lib/brand-pdf";
+
+export const dynamic = "force-dynamic";
 
 const MOIS_COURTS = ["Jan", "Fév", "Mar", "Avr", "Mai", "Juin", "Juil", "Aoû", "Sep", "Oct", "Nov", "Déc"];
 
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const mois = searchParams.get("mois");
-    const anneeStr = searchParams.get("annee") || String(new Date().getFullYear());
-    const annee = parseInt(anneeStr);
-    const camionIdsRaw = searchParams.get("camionIds");
-    const camionIds = camionIdsRaw ? camionIdsRaw.split(",").map(Number).filter((n) => !isNaN(n)) : [];
-    const typesRaw = searchParams.get("types");
-    const types = typesRaw ? typesRaw.split(",").map((t) => t.trim().toLowerCase()) : ["carburant", "maintenance"];
+    const params = lireParametresRapport(searchParams);
+    const annee = params.annee;
+    const mois = params.mois ? String(params.mois) : null;
+    const camionIds = params.camionIds;
+    const types = params.types;
     const inclureCarburant = types.includes("carburant");
     const inclureMaintenance = types.includes("maintenance");
 
-    const dateFilter: Prisma.DateTimeFilter = {};
-    if (mois) {
-      const m = parseInt(mois);
-      dateFilter.gte = new Date(annee, m - 1, 1);
-      dateFilter.lt = new Date(annee, m, 1);
-    } else {
-      dateFilter.gte = new Date(annee, 0, 1);
-      dateFilter.lt = new Date(annee + 1, 0, 1);
-    }
+    const dateFilter = filtreDatesRapport(params);
 
     const camionFilter = camionIds.length > 0 ? { id: { in: camionIds } } : {};
 
     const workbook = new ExcelJS.Workbook();
-    workbook.creator = "FleetGuardian";
-    workbook.lastModifiedBy = "FleetGuardian";
+    workbook.creator = BRAND_LABEL;
+    workbook.lastModifiedBy = BRAND_LABEL;
     workbook.created = new Date();
     workbook.modified = new Date();
 
@@ -46,7 +44,7 @@ export async function GET(request: NextRequest) {
     const headerFill: ExcelJS.Fill = {
       type: "pattern",
       pattern: "solid",
-      fgColor: { argb: "FF0F172A" },
+      fgColor: { argb: BRAND_PRIMARY_ARGB },
     };
 
     const headerFont: Partial<ExcelJS.Font> = {
@@ -73,7 +71,7 @@ export async function GET(request: NextRequest) {
       include: {
         chauffeur: true,
         reparations: {
-          where: { date: dateFilter },
+          where: { date: dateFilter, statut: { notIn: ["annulee", "annule"] } },
         },
         carburants: {
           include: {
@@ -95,8 +93,8 @@ export async function GET(request: NextRequest) {
 
     sheetSynthese.mergeCells("A2:I2");
     const titleCell = sheetSynthese.getCell("A2");
-    titleCell.value = `RAPPORT D'EXPLOITATION FLOTTE - ${moisLabel.toUpperCase()}`;
-    titleCell.font = { name: "Segoe UI", size: 16, bold: true, color: { argb: "FF1E3A8A" } };
+    titleCell.value = `${BRAND_LABEL.toUpperCase()} — RAPPORT D'EXPLOITATION FLOTTE - ${moisLabel.toUpperCase()}`;
+    titleCell.font = { name: "Segoe UI", size: 16, bold: true, color: { argb: BRAND_PRIMARY_ARGB } };
     titleCell.alignment = { horizontal: "center", vertical: "middle" };
     sheetSynthese.getRow(2).height = 40;
 
@@ -392,7 +390,10 @@ export async function GET(request: NextRequest) {
         cell.border = borderStyle;
       });
 
-      const whereRep: Prisma.ReparationWhereInput = { date: dateFilter };
+      const whereRep: Prisma.ReparationWhereInput = {
+        date: dateFilter,
+        statut: { notIn: ["annulee", "annule"] },
+      };
       if (camionIds.length > 0) {
         whereRep.camionId = { in: camionIds };
       }
@@ -614,7 +615,7 @@ export async function GET(request: NextRequest) {
     sheetEvol.mergeCells("A1:F1");
     const evolTitle = sheetEvol.getCell("A1");
     evolTitle.value = `DÉPENSES MENSUELLES ${annee} — CARBURANT vs MAINTENANCE`;
-    evolTitle.font = { name: "Segoe UI", size: 13, bold: true, color: { argb: "FF1E3A8A" } };
+    evolTitle.font = { name: "Segoe UI", size: 13, bold: true, color: { argb: BRAND_PRIMARY_ARGB } };
     evolTitle.alignment = { horizontal: "center", vertical: "middle" };
     sheetEvol.getRow(1).height = 30;
 
@@ -683,7 +684,7 @@ export async function GET(request: NextRequest) {
         cell.border = borderStyle;
         cell.font =
           col === 6
-            ? { name: "Segoe UI", size: 10, bold: true, color: { argb: "FF0EA5E9" } }
+            ? { name: "Segoe UI", size: 10, bold: true, color: { argb: BRAND_PRIMARY_ARGB } }
             : { name: "Segoe UI", size: 10 };
       }
     });
@@ -697,11 +698,11 @@ export async function GET(request: NextRequest) {
     return new NextResponse(buffer as ArrayBuffer, {
       headers: {
         "Content-Type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": `attachment; filename="Rapport_Flotte_${annee}.xlsx"`,
       },
     });
   } catch (error) {
-    console.error("Erreur génération Excel:", error);
-    return NextResponse.json({ error: "Erreur lors de la génération du fichier Excel" }, { status: 500 });
+    return handleApiError(error, "GET /api/rapports/excel", "Erreur lors de la génération du fichier Excel");
   }
 }

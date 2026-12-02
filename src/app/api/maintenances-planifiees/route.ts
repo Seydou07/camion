@@ -1,24 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import {
+  ApiError,
+  handleApiError,
+  optDate,
+  optId,
+  optInt,
+  optString,
+  queryFilter,
+  readJsonObject,
+  reqInt,
+  reqString,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { statutMaintenance } from "@/lib/maintenance";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/maintenances-planifiees - Liste les tâches de maintenance planifiées
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const camionId = searchParams.get("camionId");
-    const statut = searchParams.get("statut");
+    const camionId = optId(searchParams.get("camionId"), "Camion");
+    const statut = queryFilter(searchParams.get("statut"));
 
-    const where: any = {};
-
-    if (camionId && camionId !== "tous") {
-      where.camionId = parseInt(camionId);
-    }
-
-    if (statut && statut !== "tous") {
-      where.statut = statut;
-    }
+    const where: Prisma.MaintenancePlanifieeWhereInput = {};
+    if (camionId) where.camionId = camionId;
+    if (statut) where.statut = statut;
 
     const maintenances = await prisma.maintenancePlanifiee.findMany({
       where,
@@ -39,39 +53,28 @@ export async function GET(request: NextRequest) {
       ],
     });
 
-    // Optionnel : Mettre à jour les statuts en fonction du kilométrage actuel en temps réel
-    const updatedMaintenances = maintenances.map((m) => {
-      let currentStatut = m.statut;
-      if (currentStatut === "planifie" && m.camion.kilometrageActuel >= m.kilometrageCible) {
-        currentStatut = "en_retard";
-        // Mettre à jour de manière asynchrone en base
-        prisma.maintenancePlanifiee.update({
-          where: { id: m.id },
-          data: { statut: "en_retard" },
-        }).catch(err => console.error("Erreur mise à jour statut maintenance:", err));
-      }
-      return { ...m, statut: currentStatut };
-    });
-
-    return NextResponse.json(updatedMaintenances);
-  } catch (error) {
-    console.error("Erreur GET /api/maintenances-planifiees:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des planifications" },
-      { status: 500 }
+    // Statut effectif calculé à la volée (kilométrage ET date limite), SANS écriture
+    // en base dans un GET : la persistance se fait lors des mises à jour de kilométrage
+    // (avancerKilometrage) et des modifications de la tâche.
+    const resultat = maintenances.map((m) =>
+      m.statut === "planifie"
+        ? { ...m, statut: statutMaintenance(m.statut, m.camion.kilometrageActuel, m.kilometrageCible, m.dateLimite) }
+        : m
     );
+
+    return NextResponse.json(resultat);
+  } catch (error) {
+    return handleApiError(error, "GET /api/maintenances-planifiees", "Erreur lors de la récupération des planifications");
   }
 }
 
 // POST /api/maintenances-planifiees - Créer une planification de maintenance
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json();
+    const body = await readJsonObject(request);
 
     if (!body.camionId || !body.type || body.kilometrageCible === undefined) {
       return NextResponse.json(
@@ -80,43 +83,43 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const camionId = parseInt(body.camionId);
-    const targetKm = parseInt(body.kilometrageCible);
+    const camionId = optId(body.camionId, "Camion")!;
+    const type = reqString(body.type, "Type", 50);
+    const targetKm = reqInt(body.kilometrageCible, "Kilométrage cible", { min: 0 });
+    const frequence = optInt(body.frequenceKilometrage, "Fréquence (km)", { min: 1, max: 1_000_000 });
+    const dateLimite = optDate(body.dateLimite, "Date limite");
 
-    // Récupérer le kilométrage actuel du camion
     const camion = await prisma.camion.findUnique({
       where: { id: camionId },
       select: { kilometrageActuel: true },
     });
-
     if (!camion) {
       return NextResponse.json({ error: "Camion introuvable" }, { status: 404 });
     }
 
-    const kmDernier = body.kilometrageDernier ? parseInt(body.kilometrageDernier) : camion.kilometrageActuel;
-    const statut = camion.kilometrageActuel >= targetKm ? "en_retard" : "planifie";
+    const kmDernier =
+      optInt(body.kilometrageDernier, "Dernier kilométrage", { min: 0 }) ?? camion.kilometrageActuel;
+    if (kmDernier > targetKm) {
+      throw new ApiError("Le kilométrage cible doit être supérieur au dernier kilométrage d'entretien");
+    }
 
     const maintenance = await prisma.maintenancePlanifiee.create({
       data: {
         camionId,
-        type: body.type,
-        description: body.description || null,
-        frequenceKilometrage: body.frequenceKilometrage ? parseInt(body.frequenceKilometrage) : null,
+        type,
+        description: optString(body.description, 5000),
+        frequenceKilometrage: frequence,
         kilometrageDernier: kmDernier,
         kilometrageCible: targetKm,
-        dateLimite: body.dateLimite ? new Date(body.dateLimite) : null,
-        statut,
+        dateLimite,
+        statut: statutMaintenance("planifie", camion.kilometrageActuel, targetKm, dateLimite),
       },
     });
 
-    await logHistory("create", "maintenance", maintenance.id, `Planification de maintenance ${body.type} (cible ${targetKm} km)`);
+    await logHistory("create", "maintenance", maintenance.id, `Planification de maintenance ${type} (cible ${targetKm} km)`, auth.userId);
 
     return NextResponse.json(maintenance, { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/maintenances-planifiees:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création de la planification" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/maintenances-planifiees", "Erreur lors de la création de la planification");
   }
 }

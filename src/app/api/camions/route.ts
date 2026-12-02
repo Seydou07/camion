@@ -1,187 +1,130 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import { calculerAlerteBudget } from "@/lib/budget";
+import { getBudgetsConsommesFlotte } from "@/lib/budget-server";
 import {
-  calculBudgetConsomme,
-  calculerAlerteBudget,
-  getYearDateRange,
-} from "@/lib/budget";
+  ApiError,
+  handleApiError,
+  optId,
+  optInt,
+  queryFilter,
+  readJsonObject,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { lireChampsCamion } from "@/lib/camion-input";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/camions - Liste tous les camions
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const statut = searchParams.get("statut");
-    const search = searchParams.get("search");
+    const statut = queryFilter(searchParams.get("statut"));
+    const search = queryFilter(searchParams.get("search"));
 
-    const where: Record<string, any> = {};
+    const where: Prisma.CamionWhereInput = {};
+    if (statut) where.statut = statut;
+    if (search) where.immatriculation = { contains: search, mode: "insensitive" };
 
-    if (statut && statut !== "tous") {
-      where.statut = statut;
-    }
-
-    if (search) {
-      where.immatriculation = { contains: search };
-    }
-
-    const dateFilter = getYearDateRange();
-
-    const camions = await prisma.camion.findMany({
-      where,
-      include: {
-        chauffeur: true,
-        carburants: {
-          where: { createdAt: dateFilter },
-          select: { totalDepenses: true },
-        },
-        reparations: {
-          where: { date: dateFilter },
-          include: { piecesChangees: true },
-        },
-        _count: {
-          select: {
-            reparations: true,
-            carburants: true,
-            maintenancesPlanifiees: true,
+    const [camions, budgets] = await Promise.all([
+      prisma.camion.findMany({
+        where,
+        include: {
+          chauffeur: true,
+          _count: {
+            select: {
+              reparations: true,
+              carburants: true,
+              maintenancesPlanifiees: true,
+            },
           },
         },
-      },
-      orderBy: { createdAt: "desc" },
-    });
+        orderBy: { createdAt: "desc" },
+      }),
+      // Même règle de calcul que la validation budgétaire (budget-server) :
+      // carburant réel hors prévisions + frais de voyages + réparations imputées.
+      getBudgetsConsommesFlotte(),
+    ]);
+
+    const now = Date.now();
+    const joursAvant = (d: Date | null) =>
+      d ? Math.ceil((d.getTime() - now) / (1000 * 3600 * 24)) : null;
 
     const enrichedCamions = camions.map((camion) => {
-      const totalCarburant = camion.carburants.reduce(
-        (sum, c) => sum + c.totalDepenses,
-        0
-      );
-      const budgetConsomme = calculBudgetConsomme(
-        totalCarburant,
-        camion.reparations
-      );
+      const budgetConsomme = budgets.get(camion.id) || 0;
+      const jVisite = joursAvant(camion.prochaineVisite);
+      const jAssurance = joursAvant(camion.echeanceAssurance);
 
-      let alerteVisite = false;
-      if (camion.prochaineVisite) {
-        const timeDiff =
-          new Date(camion.prochaineVisite).getTime() - new Date().getTime();
-        const daysDiff = Math.ceil(timeDiff / (1000 * 3600 * 24));
-        if (daysDiff <= 30) alerteVisite = true;
-      }
-
-      let alerteVidange = false;
-      if (camion.frequenceVidange && camion.kilometrageActuel) {
-        if (
-          camion.kilometrageActuel - camion.dernierKilometrageVidange >=
-          camion.frequenceVidange
-        ) {
-          alerteVidange = true;
-        }
-      }
-
-      let alerteAssurance = false;
-      if (camion.echeanceAssurance) {
-        const timeDiff =
-          new Date(camion.echeanceAssurance).getTime() - new Date().getTime();
-        const daysDiff = Math.ceil(timeDiff / (1000 * 3600 * 24));
-        if (daysDiff <= 30) alerteAssurance = true;
-      }
-
-      const alerteBudget = calculerAlerteBudget(
-        budgetConsomme,
-        camion.dotationAnnuelle
-      );
+      const alerteVidange =
+        !!camion.frequenceVidange &&
+        camion.kilometrageActuel - camion.dernierKilometrageVidange >= camion.frequenceVidange;
 
       return {
         ...camion,
         budgetConsomme,
-        alerteVisite,
+        // Recalculé avec la même règle que budgetConsomme (la colonne stockée peut être périmée).
+        budgetRestant: (camion.dotationAnnuelle || 0) - budgetConsomme,
+        alerteVisite: jVisite !== null && jVisite <= 30,
         alerteVidange,
-        alerteAssurance,
-        alerteBudget,
-        carburants: undefined,
-        reparations: undefined,
+        alerteAssurance: jAssurance !== null && jAssurance <= 30,
+        alerteBudget: calculerAlerteBudget(budgetConsomme, camion.dotationAnnuelle),
       };
     });
 
-    return NextResponse.json(enrichedCamions);
+    return NextResponse.json(await signerUrlsStockage(enrichedCamions));
   } catch (error) {
-    console.error("Erreur GET /api/camions:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des camions" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/camions", "Erreur lors de la récupération des camions");
   }
 }
 
 // POST /api/camions - Créer un camion
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json();
+    const body = await readJsonObject(request);
+    const data = lireChampsCamion(body, false);
+    const initialKm = optInt(body.kilometrageActuel, "Kilométrage", { min: 0 }) ?? 0;
+    const cid = optId(body.chauffeurId, "Chauffeur");
 
-    // Validation
-    if (!body.immatriculation || !body.marque || !body.capaciteTonnes || !body.dateMiseService) {
-      return NextResponse.json(
-        { error: "Champs obligatoires manquants : immatriculation, marque, capaciteTonnes, dateMiseService" },
-        { status: 400 }
-      );
-    }
-
-    const initialKm = body.kilometrageActuel ? parseInt(body.kilometrageActuel) : 0;
-    const cid = body.chauffeurId ? parseInt(body.chauffeurId) : null;
-
-    // Si un chauffeur est sélectionné, on vérifie s'il est déjà lié à un autre camion pour le libérer
-    if (cid) {
-      await prisma.camion.updateMany({
-        where: { chauffeurId: cid },
-        data: { chauffeurId: null },
+    const camion = await prisma.$transaction(async (tx) => {
+      if (cid) {
+        const ch = await tx.chauffeur.findUnique({ where: { id: cid }, select: { id: true } });
+        if (!ch) throw new ApiError("Chauffeur introuvable", 404);
+        // Un chauffeur titulaire n'est lié qu'à un seul camion : on le libère de l'ancien.
+        await tx.camion.updateMany({ where: { chauffeurId: cid }, data: { chauffeurId: null } });
+      }
+      return tx.camion.create({
+        data: {
+          ...(data as Prisma.CamionUncheckedCreateInput),
+          kilometrageActuel: initialKm,
+          // Sans information, on considère la dernière vidange au kilométrage d'entrée
+          // (sinon une alerte de vidange se déclenche dès la création d'un camion ancien).
+          dernierKilometrageVidange:
+            optInt(body.dernierKilometrageVidange, "Dernière vidange (km)", { min: 0 }) ?? initialKm,
+          chauffeurId: cid,
+          budgetRestant: (data.dotationAnnuelle as number | null | undefined) ?? 0,
+        },
       });
-    }
-
-    const camion = await prisma.camion.create({
-      data: {
-        immatriculation: body.immatriculation,
-        marque: body.marque,
-        modele: body.modele || null,
-        capaciteTonnes: parseFloat(body.capaciteTonnes),
-        statut: body.statut || "en_service",
-        kilometrageActuel: initialKm,
-        dateMiseService: new Date(body.dateMiseService),
-        prochaineVisite: body.prochaineVisite ? new Date(body.prochaineVisite) : null,
-        annee: body.annee ? parseInt(body.annee) : null,
-        numeroChassis: body.numeroChassis || null,
-        couleur: body.couleur || null,
-        carburant: body.carburant || "Diesel",
-        capaciteReservoir: body.capaciteReservoir ? parseInt(body.capaciteReservoir) : null,
-        transmission: body.transmission || "Manuelle",
-        dotationAnnuelle: body.dotationAnnuelle ? parseFloat(body.dotationAnnuelle) : null,
-        frequenceVidange: body.frequenceVidange ? parseInt(body.frequenceVidange) : null,
-        echeanceAssurance: body.echeanceAssurance ? new Date(body.echeanceAssurance) : null,
-        numeroPoliceAssurance: body.numeroPoliceAssurance || null,
-        compagnieAssurance: body.compagnieAssurance || null,
-        notes: body.notes || null,
-        chauffeurId: cid,
-      },
     });
 
-    await logHistory("create", "camion", camion.id, `Création du camion ${camion.immatriculation} (${camion.marque})`);
+    await logHistory("create", "camion", camion.id, `Création du camion ${camion.immatriculation} (${camion.marque})`, auth.userId);
 
     return NextResponse.json(camion, { status: 201 });
-  } catch (error: any) {
-    console.error("Erreur POST /api/camions:", error);
-    if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
-      return NextResponse.json(
-        { error: "Cette immatriculation existe déjà" },
-        { status: 409 }
-      );
+  } catch (error) {
+    if (
+      error && typeof error === "object" && "code" in error && (error as { code: string }).code === "P2002"
+    ) {
+      return NextResponse.json({ error: "Cette immatriculation existe déjà" }, { status: 409 });
     }
-    return NextResponse.json(
-      { error: "Erreur lors de la création du camion" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/camions", "Erreur lors de la création du camion");
   }
 }

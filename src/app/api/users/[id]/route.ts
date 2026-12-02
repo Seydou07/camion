@@ -1,26 +1,32 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { isAdmin, hasRole, ROLES } from "@/lib/rbac";
+import { ApiError, handleApiError, parseId, readJsonObject, requireAdmin } from "@/lib/api";
+import {
+  BCRYPT_ROUNDS,
+  PUBLIC_USER_FIELDS,
+  lireEmail,
+  lireMotDePasse,
+  lireNom,
+  lireRole,
+} from "@/lib/user-input";
 
-const VALID_ROLES = new Set(ROLES.ALL);
-const PUBLIC_USER_FIELDS = { id: true, name: true, email: true, role: true, createdAt: true } as const;
+export const dynamic = "force-dynamic";
 
-// GET user by id
+// GET /api/users/[id] (administrateur uniquement)
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
   try {
-    const allowed = await hasRole(["admin", "gestionnaire"]);
-    if (!allowed.ok) {
-      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
-    }
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
 
+    const { id } = await params;
     const user = await prisma.user.findUnique({
-      where: { id: parseInt(id) },
+      where: { id: parseId(id) },
       select: PUBLIC_USER_FIELDS,
     });
     if (!user) {
@@ -28,124 +34,109 @@ export async function GET(
     }
     return NextResponse.json(user);
   } catch (error) {
-    console.error("Erreur GET /api/users/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération de l'utilisateur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/users/[id]", "Erreur lors de la récupération de l'utilisateur");
   }
 }
 
-// PUT update user (réservé admin ; empêche de démoter/supprimer le dernier admin)
+// PUT /api/users/[id] (administrateur ; protège le dernier admin et son propre rôle)
 export async function PUT(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
   try {
-    if (!(await isAdmin())) {
-      return NextResponse.json(
-        { error: "Non autorisé : seuls les administrateurs peuvent gérer les comptes" },
-        { status: 403 }
-      );
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
+
+    const { id } = await params;
+    const userId = parseId(id);
+    const body = await readJsonObject(request);
+
+    const updateData: Prisma.UserUpdateInput = {};
+    if (body.name !== undefined) updateData.name = lireNom(body.name);
+    if (body.email !== undefined) updateData.email = lireEmail(body.email);
+    const passwordChange = body.password !== undefined && body.password !== null && body.password !== "";
+    if (passwordChange) {
+      updateData.password = await bcrypt.hash(lireMotDePasse(body.password), BCRYPT_ROUNDS);
     }
+    const newRole = body.role !== undefined ? lireRole(body.role, "utilisateur") : undefined;
 
-    const userId = parseInt(id);
-    const body = await request.json();
+    const user = await prisma.$transaction(async (tx) => {
+      const existing = await tx.user.findUnique({ where: { id: userId }, select: { role: true } });
+      if (!existing) throw new ApiError("Utilisateur non trouvé", 404);
 
-    const existing = await prisma.user.findUnique({ where: { id: userId } });
-    if (!existing) {
-      return NextResponse.json({ error: "Utilisateur non trouvé" }, { status: 404 });
-    }
-
-    const { name, email, password, role } = body;
-    const updateData: any = {};
-    if (name !== undefined) updateData.name = name;
-    if (email !== undefined) updateData.email = email;
-
-    // Gestion du rôle : validé + protections
-    if (role !== undefined) {
-      const newRole = VALID_ROLES.has(role) ? role : "gestionnaire";
-      const isAdminUser = existing.role === "admin" || existing.role === "superadmin";
-
-      if (isAdminUser && newRole !== "admin") {
-        const adminCount = await prisma.user.count({ where: { role: { in: ["admin", "superadmin"] } } });
-        if (adminCount <= 1) {
-          return NextResponse.json(
-            { error: "Impossible de retirer le rôle administrateur du dernier admin." },
-            { status: 400 }
-          );
+      if (newRole !== undefined && newRole !== existing.role) {
+        if (userId === auth.userId) {
+          throw new ApiError("Vous ne pouvez pas modifier votre propre rôle.");
         }
+        if (existing.role === "admin") {
+          const adminCount = await tx.user.count({ where: { role: "admin" } });
+          if (adminCount <= 1) {
+            throw new ApiError("Impossible de retirer le rôle administrateur du dernier admin.");
+          }
+        }
+        updateData.role = newRole;
       }
 
-      updateData.role = newRole;
-    }
+      if (typeof updateData.email === "string") {
+        const doublon = await tx.user.findFirst({
+          where: { email: { equals: updateData.email, mode: "insensitive" }, id: { not: userId } },
+          select: { id: true },
+        });
+        if (doublon) throw new ApiError("Cet email est déjà utilisé", 409);
+      }
 
-    if (password) {
-      updateData.password = await bcrypt.hash(password, 10);
-    }
-
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data: updateData,
-      select: PUBLIC_USER_FIELDS,
+      return tx.user.update({
+        where: { id: userId },
+        data: updateData,
+        select: PUBLIC_USER_FIELDS,
+      });
     });
 
-    await logHistory("update", "user", user.id, `Modification de l'utilisateur ${user.name}`);
-    if (body.password) {
-      await logHistory("update", "user", user.id, `Changement du mot de passe de ${user.name}`);
+    await logHistory("update", "user", user.id, `Modification de l'utilisateur ${user.name}`, auth.userId);
+    if (passwordChange) {
+      await logHistory("update", "user", user.id, `Changement du mot de passe de ${user.name}`, auth.userId);
     }
 
     return NextResponse.json(user);
   } catch (error) {
-    console.error("Erreur PUT /api/users/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la modification de l'utilisateur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "PUT /api/users/[id]", "Erreur lors de la modification de l'utilisateur");
   }
 }
 
-// DELETE user (réservé admin ; protège le dernier admin)
+// DELETE /api/users/[id] (administrateur ; ni soi-même, ni le dernier admin)
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
   try {
-    if (!(await isAdmin())) {
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
+
+    const { id } = await params;
+    const userId = parseId(id);
+
+    if (userId === auth.userId) {
       return NextResponse.json(
-        { error: "Seul un administrateur peut supprimer des utilisateurs" },
-        { status: 403 }
+        { error: "Vous ne pouvez pas supprimer votre propre compte." },
+        { status: 400 }
       );
     }
 
-    const userId = parseInt(id);
-    const userToDelete = await prisma.user.findUnique({ where: { id: userId } });
-    if (!userToDelete) {
-      return NextResponse.json({ error: "Utilisateur non trouvé" }, { status: 404 });
-    }
-
-    if (userToDelete.role === "admin" || userToDelete.role === "superadmin") {
-      const adminCount = await prisma.user.count({ where: { role: { in: ["admin", "superadmin"] } } });
-      if (adminCount <= 1) {
-        return NextResponse.json(
-          { error: "Impossible de supprimer le dernier administrateur." },
-          { status: 400 }
-        );
+    const userToDelete = await prisma.$transaction(async (tx) => {
+      const u = await tx.user.findUnique({ where: { id: userId }, select: { name: true, role: true } });
+      if (!u) throw new ApiError("Utilisateur non trouvé", 404);
+      if (u.role === "admin") {
+        const adminCount = await tx.user.count({ where: { role: "admin" } });
+        if (adminCount <= 1) throw new ApiError("Impossible de supprimer le dernier administrateur.");
       }
-    }
+      await tx.user.delete({ where: { id: userId } });
+      return u;
+    });
 
-    await prisma.user.delete({ where: { id: userId } });
-
-    await logHistory("delete", "user", userId, `Suppression de l'utilisateur ${userToDelete.name}`);
+    await logHistory("delete", "user", userId, `Suppression de l'utilisateur ${userToDelete.name}`, auth.userId);
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/users/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression de l'utilisateur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/users/[id]", "Erreur lors de la suppression de l'utilisateur");
   }
 }

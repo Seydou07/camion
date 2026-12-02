@@ -1,39 +1,64 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
-import { recalculerBudgetCamion, validateBudgetCamion } from "@/lib/budget-server";
-import { canWrite } from "@/lib/rbac";
+import { formatMontant } from "@/lib/format";
+import {
+  ajouterAuteursMouvements,
+  avancerKilometrage,
+  recalculerBudgetCamion,
+  validateBudgetCamion,
+} from "@/lib/budget-server";
+import {
+  ApiError,
+  handleApiError,
+  optDate,
+  optId,
+  optInt,
+  optNumber,
+  optString,
+  queryFilter,
+  readJsonObject,
+  requireAuth,
+  requireWrite,
+  safeFileUrl,
+} from "@/lib/api";
 
-function toNumber(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
+export const dynamic = "force-dynamic";
 
 // GET /api/carburant - Liste les dossiers carburant
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const camionId = searchParams.get("camionId");
-    const statut = searchParams.get("statut");
-    const search = searchParams.get("search");
+    const camionId = optId(searchParams.get("camionId"), "Camion");
+    const statut = queryFilter(searchParams.get("statut"));
+    const search = queryFilter(searchParams.get("search"));
+
+    // ?from=&to= : dossiers créés dans l'intervalle (bornes incluses, dates ISO)
+    const from = optDate(searchParams.get("from"), "Date de début (from)");
+    const to = optDate(searchParams.get("to"), "Date de fin (to)");
 
     const where: Prisma.CarburantWhereInput = {};
-    if (camionId && camionId !== "tous") {
-      where.camionId = parseInt(camionId);
-    }
-    if (statut && statut !== "tous") {
-      where.statut = statut;
+    if (camionId) where.camionId = camionId;
+    if (statut) where.statut = statut;
+    if (from || to) {
+      where.createdAt = {
+        ...(from ? { gte: from } : {}),
+        ...(to ? { lte: new Date(to.getTime() + (searchParams.get("to")!.length <= 10 ? 86_399_999 : 0)) } : {}),
+      };
     }
 
     if (search) {
       where.OR = [
-        { voyage: { numeroVoyage: { contains: search } } },
-        { voyage: { destination: { contains: search } } },
-        { camion: { immatriculation: { contains: search } } },
-        { chauffeur: { nom: { contains: search } } },
-        { chauffeur: { prenom: { contains: search } } },
+        { voyage: { numeroVoyage: { contains: search, mode: "insensitive" } } },
+        { voyage: { destination: { contains: search, mode: "insensitive" } } },
+        { camion: { immatriculation: { contains: search, mode: "insensitive" } } },
+        { chauffeur: { nom: { contains: search, mode: "insensitive" } } },
+        { chauffeur: { prenom: { contains: search, mode: "insensitive" } } },
       ];
     }
 
@@ -68,34 +93,29 @@ export async function GET(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(carburants);
+    return NextResponse.json(await signerUrlsStockage(await ajouterAuteursMouvements(carburants)));
   } catch (error) {
-    console.error("Erreur GET /api/carburant:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des dossiers carburant" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/carburant", "Erreur lors de la récupération des dossiers carburant");
   }
 }
 
 // POST /api/carburant - Crée un dossier carburant hors voyage avec un premier ticket
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json();
+    const body = await readJsonObject(request);
 
-    const camionId = toNumber(body.camionId);
-    const chauffeurId = toNumber(body.chauffeurId);
-    const kilometrage = toNumber(body.kilometrage);
-    const litres = toNumber(body.litres);
-    const prixLitre = toNumber(body.prixLitre);
-    const montant = toNumber(body.montant) ?? (
-      litres !== null && prixLitre !== null ? litres * prixLitre : null
-    );
+    const camionId = optId(body.camionId, "Camion");
+    const chauffeurId = optId(body.chauffeurId, "Chauffeur");
+    const kilometrage = optInt(body.kilometrage, "Kilométrage", { min: 1 });
+    const litres = optNumber(body.litres, "Litres", { min: 0, max: 100000 });
+    const prixLitre = optNumber(body.prixLitre, "Prix du litre", { min: 0, max: 100000 });
+    const montant =
+      optNumber(body.montant, "Montant", { min: 0 }) ??
+      (litres !== null && prixLitre !== null ? Math.round(litres * prixLitre) : null);
+    const dateOperation = optDate(body.date, "Date") ?? new Date();
 
     if (!camionId || !kilometrage || montant === null || montant <= 0) {
       return NextResponse.json(
@@ -104,41 +124,23 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const camion = await prisma.camion.findUnique({
-      where: { id: camionId },
-      select: { id: true, kilometrageActuel: true },
-    });
-
-    if (!camion) {
-      return NextResponse.json({ error: "Camion introuvable" }, { status: 404 });
-    }
-
-    const budgetCheck = await validateBudgetCamion(camionId, montant);
-    if (!budgetCheck.ok) {
-      return NextResponse.json({ error: budgetCheck.error }, { status: 400 });
-    }
-
-    const receipts: {
-      cheminImage: string;
-      nomFichier: string | null;
-      mimeType: string | null;
-      tailleOctets: number | null;
-      montantRecu: number;
-      commentaire: string;
-    }[] = body.recuUrl
-      ? [
-          {
-            cheminImage: body.recuUrl,
-            nomFichier: body.recuName || null,
-            mimeType: body.recuMimeType || null,
-            tailleOctets: toNumber(body.recuSize),
-            montantRecu: montant,
-            commentaire: body.commentaire || "Ticket ajouté depuis la fiche camion",
-          },
-        ]
-      : [];
+    const recuUrl = body.recuUrl ? safeFileUrl(body.recuUrl, "Reçu") : null;
+    const commentaire = optString(body.commentaire, 2000);
 
     const dossier = await prisma.$transaction(async (tx) => {
+      const camion = await tx.camion.findUnique({
+        where: { id: camionId },
+        select: { id: true },
+      });
+      if (!camion) throw new ApiError("Camion introuvable", 404);
+      if (chauffeurId) {
+        const ch = await tx.chauffeur.findUnique({ where: { id: chauffeurId }, select: { id: true } });
+        if (!ch) throw new ApiError("Chauffeur introuvable", 404);
+      }
+
+      const budgetCheck = await validateBudgetCamion(camionId, montant, tx);
+      if (!budgetCheck.ok) throw new ApiError(budgetCheck.error);
+
       const createdDossier = await tx.carburant.create({
         data: {
           camionId,
@@ -146,66 +148,46 @@ export async function POST(request: NextRequest) {
           montantPrevision: 0,
           totalComplements: 0,
           totalDepenses: montant,
-          totalRecuValide: receipts.length > 0 ? montant : 0,
+          totalRecuValide: recuUrl ? montant : 0,
           statut: "CLOTURE",
         },
       });
 
-      const mouvement = await tx.mouvementCarburant.create({
+      await tx.mouvementCarburant.create({
         data: {
           carburantId: createdDossier.id,
-          dateOperation: body.date ? new Date(body.date) : new Date(),
+          dateOperation,
           typeOperation: "DEPENSE",
           montant,
-          stationService: body.stationService || null,
-          numeroTicket: body.numeroTicket || null,
+          stationService: optString(body.stationService, 150),
+          numeroTicket: optString(body.numeroTicket, 100),
           kilometrage,
           litres,
           prixLitre,
-          commentaire: body.commentaire || null,
+          commentaire,
+          utilisateurId: auth.userId,
+          recus: recuUrl
+            ? {
+                create: {
+                  cheminImage: recuUrl,
+                  nomFichier: optString(body.recuName, 200),
+                  mimeType: optString(body.recuMimeType, 100),
+                  tailleOctets: optInt(body.recuSize, "Taille du reçu", { min: 0 }),
+                  montantRecu: montant,
+                  commentaire: commentaire || "Ticket ajouté depuis la fiche camion",
+                },
+              }
+            : undefined,
         },
       });
 
-      if (receipts.length > 0) {
-        await Promise.all(
-          receipts.map((receipt) =>
-            tx.recuCarburant.create({
-              data: {
-                mouvementId: mouvement.id,
-                cheminImage: receipt.cheminImage,
-                nomFichier: receipt.nomFichier,
-                mimeType: receipt.mimeType,
-                tailleOctets: receipt.tailleOctets,
-                montantRecu: receipt.montantRecu,
-                commentaire: receipt.commentaire,
-              },
-            })
-          )
-        );
-      }
-
-      if (kilometrage > camion.kilometrageActuel) {
-        await tx.camion.update({
-          where: { id: camionId },
-          data: { kilometrageActuel: kilometrage },
-        });
-      }
-
-      await tx.maintenancePlanifiee.updateMany({
-        where: {
-          camionId,
-          statut: "planifie",
-          kilometrageCible: { lte: kilometrage },
-        },
-        data: { statut: "en_retard" },
-      });
+      await avancerKilometrage(camionId, kilometrage, tx);
+      await recalculerBudgetCamion(camionId, tx);
 
       return createdDossier;
     });
 
-    await recalculerBudgetCamion(camionId);
-
-    await logHistory("create", "carburant", dossier.id, `Ticket carburant de ${montant} F ajouté (${litres ?? 0} L)`);
+    await logHistory("create", "carburant", dossier.id, `Ticket carburant de ${formatMontant(montant)} ajouté (${litres ?? 0} L)`, auth.userId);
 
     const dossierComplet = await prisma.carburant.findUnique({
       where: { id: dossier.id },
@@ -220,12 +202,8 @@ export async function POST(request: NextRequest) {
       },
     });
 
-    return NextResponse.json(dossierComplet, { status: 201 });
+    return NextResponse.json(await signerUrlsStockage(dossierComplet), { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/carburant:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création du ticket carburant" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/carburant", "Erreur lors de la création du ticket carburant");
   }
 }

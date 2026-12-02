@@ -1,7 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { logHistory, checkRole } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import { signerUrlsStockage } from "@/lib/storage";
+import { logHistory } from "@/lib/history";
+import { nomComplet } from "@/lib/format";
+import {
+  ApiError,
+  handleApiError,
+  idList,
+  optId,
+  parseId,
+  readJsonObject,
+  requireAdmin,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { lireChampsChauffeur, verifierTitulaire } from "@/lib/chauffeur-input";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/chauffeurs/[id] - Récupérer un chauffeur par ID
 export async function GET(
@@ -9,8 +24,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { id } = await params;
-    const chauffeurId = parseInt(id);
+    const chauffeurId = parseId(id);
 
     const chauffeur = await prisma.chauffeur.findUnique({
       where: { id: chauffeurId },
@@ -22,6 +40,33 @@ export async function GET(
           orderBy: { createdAt: "desc" },
           take: 10,
         },
+        // 10 derniers voyages comme conducteur (vue légère)
+        voyages: {
+          orderBy: { dateDebut: "desc" },
+          take: 10,
+          select: {
+            id: true,
+            numeroVoyage: true,
+            destination: true,
+            statut: true,
+            dateDebut: true,
+            dateFin: true,
+            camion: { select: { id: true, immatriculation: true } },
+          },
+        },
+        voyagesApprenti: {
+          orderBy: { dateDebut: "desc" },
+          take: 10,
+          select: {
+            id: true,
+            numeroVoyage: true,
+            destination: true,
+            statut: true,
+            dateDebut: true,
+            dateFin: true,
+            camion: { select: { id: true, immatriculation: true } },
+          },
+        },
       },
     });
 
@@ -32,13 +77,9 @@ export async function GET(
       );
     }
 
-    return NextResponse.json(chauffeur);
+    return NextResponse.json(await signerUrlsStockage(chauffeur));
   } catch (error) {
-    console.error("Erreur GET /api/chauffeurs/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération du chauffeur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/chauffeurs/[id]", "Erreur lors de la récupération du chauffeur");
   }
 }
 
@@ -48,171 +89,125 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
-
-    const { authorized } = await checkRole();
-    if (!authorized) {
-      return NextResponse.json(
-        { error: "Non autorisé" },
-        { status: 401 }
-      );
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const chauffeurId = parseInt(id);
-    const body = await request.json();
+    const chauffeurId = parseId(id);
+    const body = await readJsonObject(request);
 
-    if (!body.nom) {
-      return NextResponse.json(
-        { error: "Le nom est obligatoire" },
-        { status: 400 }
-      );
-    }
+    const data = lireChampsChauffeur(body, false);
+    const changeTitulaire = body.titulaireId !== undefined;
+    const newTitulaireId = changeTitulaire ? optId(body.titulaireId, "Titulaire") : null;
+    const changeCamion = body.camionId !== undefined;
+    const camionId = changeCamion ? optId(body.camionId, "Camion") : null;
+    const apprentiIds = Array.isArray(body.apprentiIds)
+      ? idList(body.apprentiIds, "Apprentis").filter((a) => a !== chauffeurId)
+      : null;
 
-    // Un chauffeur en cours d'édition ne peut pas se désigner lui-même comme titulaire
-    const newTitulaireId =
-      body.titulaireId !== undefined
-        ? body.titulaireId && body.titulaireId !== "aucun"
-          ? parseInt(body.titulaireId)
-          : null
-        : undefined;
-    if (newTitulaireId === chauffeurId) {
-      return NextResponse.json(
-        { error: "Un chauffeur ne peut pas être son propre titulaire" },
-        { status: 400 }
-      );
-    }
+    const chauffeur = await prisma.$transaction(async (tx) => {
+      const existant = await tx.chauffeur.findUnique({ where: { id: chauffeurId }, select: { id: true } });
+      if (!existant) throw new ApiError("Chauffeur non trouvé", 404);
 
-    // Mise à jour de base
-    const chauffeur = await prisma.chauffeur.update({
-      where: { id: chauffeurId },
-      data: {
-        nom: body.nom,
-        prenom: body.prenom || null,
-        telephone: body.telephone || null,
-        numeroPermis: body.numeroPermis || null,
-        statut: body.statut || "actif",
-        numeroCnib: body.numeroCnib || null,
-        dateExpirationCnib: body.dateExpirationCnib ? new Date(body.dateExpirationCnib) : null,
-        estApprenti: body.estApprenti !== undefined ? Boolean(body.estApprenti) : undefined,
-        titulaireId: newTitulaireId,
-      },
-    });
+      if (changeTitulaire) {
+        if (newTitulaireId) await verifierTitulaire(tx, newTitulaireId, chauffeurId);
+        data.titulaireId = newTitulaireId;
+      }
 
-    // Gestion de l'affectation du camion
-    if (body.camionId !== undefined) {
-      // 1. Dissocier le camion actuel de ce chauffeur
-      await prisma.camion.updateMany({
-        where: { chauffeurId: chauffeurId },
-        data: { chauffeurId: null },
-      });
+      const updated = await tx.chauffeur.update({ where: { id: chauffeurId }, data });
 
-      if (body.camionId && body.camionId !== "aucun") {
-        const cid = parseInt(body.camionId);
-
-        // 2. Dissocier le chauffeur éventuellement lié à ce camion
-        await prisma.camion.updateMany({
-          where: { chauffeurId: { not: null }, id: cid },
+      // Gestion de l'affectation du camion (un camion ↔ un titulaire)
+      if (changeCamion) {
+        await tx.camion.updateMany({
+          where: { chauffeurId },
           data: { chauffeurId: null },
         });
-
-        // 3. Associer le chauffeur au nouveau camion
-        await prisma.camion.update({
-          where: { id: cid },
-          data: { chauffeurId: chauffeurId },
-        });
+        if (camionId) {
+          const camion = await tx.camion.findUnique({ where: { id: camionId }, select: { id: true } });
+          if (!camion) throw new ApiError("Camion introuvable", 404);
+          await tx.camion.update({ where: { id: camionId }, data: { chauffeurId } });
+        }
       }
-    }
 
-    // Gestion de la liste des apprentis rattachés à ce titulaire (plusieurs possibles) :
-    // on réconcilie la liste envoyée avec celle actuellement en base.
-    if (Array.isArray(body.apprentiIds)) {
-      const nouvelleListe: number[] = body.apprentiIds
-        .map((v: string | number) => parseInt(String(v)))
-        .filter((v: number) => !isNaN(v) && v !== chauffeurId);
-
-      const actuels = await prisma.chauffeur.findMany({
-        where: { titulaireId: chauffeurId },
-        select: { id: true },
-      });
-      const actuelsIds = actuels.map((a) => a.id);
-
-      const aRetirer = actuelsIds.filter((aId) => !nouvelleListe.includes(aId));
-      const aAjouter = nouvelleListe.filter((aId) => !actuelsIds.includes(aId));
-
-      if (aRetirer.length > 0) {
-        await prisma.chauffeur.updateMany({
-          where: { id: { in: aRetirer }, titulaireId: chauffeurId },
+      // Réconciliation de la liste des apprentis rattachés à ce titulaire.
+      if (apprentiIds) {
+        await tx.chauffeur.updateMany({
+          where: { titulaireId: chauffeurId, id: { notIn: apprentiIds } },
           data: { titulaireId: null },
         });
+        if (apprentiIds.length > 0) {
+          await tx.chauffeur.updateMany({
+            where: { id: { in: apprentiIds } },
+            data: { titulaireId: chauffeurId },
+          });
+        }
       }
-      if (aAjouter.length > 0) {
-        await prisma.chauffeur.updateMany({
-          where: { id: { in: aAjouter } },
-          data: { titulaireId: chauffeurId },
-        });
-      }
-    }
+      return updated;
+    });
 
-    await logHistory("update", "chauffeur", chauffeur.id, `Modification du chauffeur ${body.prenom || ''} ${body.nom}`);
+    await logHistory("update", "chauffeur", chauffeur.id, `Modification du chauffeur ${nomComplet(chauffeur.prenom, chauffeur.nom)}`, auth.userId);
 
-    return NextResponse.json(chauffeur);
+    return NextResponse.json(await signerUrlsStockage(chauffeur));
   } catch (error) {
-    console.error("Erreur PUT /api/chauffeurs/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la modification du chauffeur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "PUT /api/chauffeurs/[id]", "Erreur lors de la modification du chauffeur");
   }
 }
 
-// DELETE /api/chauffeurs/[id] - Supprimer un chauffeur
+// DELETE /api/chauffeurs/[id] - Supprimer un chauffeur (administrateur uniquement)
 export async function DELETE(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
+
+    const { id } = await params;
+    const chauffeurId = parseId(id);
+
+    const chauffeurToDelete = await prisma.chauffeur.findUnique({
+      where: { id: chauffeurId },
+      select: {
+        nom: true,
+        prenom: true,
+        _count: { select: { voyages: true, voyagesApprenti: true } },
+      },
+    });
+    if (!chauffeurToDelete) {
+      return NextResponse.json({ error: "Chauffeur non trouvé" }, { status: 404 });
     }
 
-    const { authorized } = await checkRole("admin");
-    if (!authorized) {
+    const actifs = await prisma.voyage.count({
+      where: {
+        statut: "EN_COURS",
+        OR: [{ chauffeurId }, { apprentis: { some: { id: chauffeurId } } }],
+      },
+    });
+    if (actifs > 0) {
       return NextResponse.json(
-        { error: "Seul un administrateur peut supprimer des chauffeurs" },
-        { status: 403 }
+        { error: "Suppression impossible : ce chauffeur est affecté à un voyage en cours." },
+        { status: 409 }
+      );
+    }
+    if (chauffeurToDelete._count.voyages + chauffeurToDelete._count.voyagesApprenti > 0) {
+      return NextResponse.json(
+        {
+          error:
+            "Suppression impossible : ce chauffeur figure dans l'historique des voyages. Passez-le plutôt au statut « Inactif ».",
+        },
+        { status: 409 }
       );
     }
 
-    const { id } = await params;
-    const chauffeurId = parseInt(id);
+    await prisma.$transaction([
+      prisma.camion.updateMany({ where: { chauffeurId }, data: { chauffeurId: null } }),
+      prisma.chauffeur.delete({ where: { id: chauffeurId } }),
+    ]);
 
-    const chauffeurToDelete = await prisma.chauffeur.findUnique({
-      where: { id: chauffeurId }
-    });
-
-    // Supprimer le lien dans la table camions avant de supprimer le chauffeur
-    await prisma.camion.updateMany({
-      where: { chauffeurId: chauffeurId },
-      data: { chauffeurId: null },
-    });
-
-    await prisma.chauffeur.delete({
-      where: { id: chauffeurId },
-    });
-
-    await logHistory("delete", "chauffeur", chauffeurId, `Suppression du chauffeur ${chauffeurToDelete?.prenom || ''} ${chauffeurToDelete?.nom}`);
+    await logHistory("delete", "chauffeur", chauffeurId, `Suppression du chauffeur ${nomComplet(chauffeurToDelete.prenom, chauffeurToDelete.nom)}`, auth.userId);
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/chauffeurs/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression du chauffeur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/chauffeurs/[id]", "Erreur lors de la suppression du chauffeur");
   }
 }

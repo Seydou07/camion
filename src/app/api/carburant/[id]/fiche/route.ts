@@ -2,13 +2,17 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import fs from "fs";
-import path from "path";
+import { handleApiError, parseId, requireAuth } from "@/lib/api";
+import { previsionDossier } from "@/lib/budget";
+import { BRAND_LABEL, BRAND_PRIMARY_RGB, dessinerLogo } from "@/lib/brand-pdf";
+
+export const dynamic = "force-dynamic";
 
 type DocWithTable = jsPDF & { lastAutoTable: { finalY: number } };
 
 const ARDOISE: [number, number, number] = [15, 23, 42];
-const BLEU: [number, number, number] = [14, 116, 189];
+// Couleur principale de la marque (teal foncé #0F766E)
+const BLEU: [number, number, number] = BRAND_PRIMARY_RGB;
 const GRIS_FAIBLE: [number, number, number] = [100, 116, 139];
 const SLATE_900: [number, number, number] = [30, 41, 59];
 const BORD: [number, number, number] = [203, 213, 225];
@@ -29,30 +33,9 @@ const TYPES_LABELS: Record<string, string> = {
   AJUSTEMENT: "Ajustement",
 };
 
-let logoDataUrl: string | null = null;
-try {
-  for (const file of ["logo-small.png", "logo.png"]) {
-    const logoPath = path.join(process.cwd(), "public", file);
-    if (fs.existsSync(logoPath)) {
-      logoDataUrl = `data:image/png;base64,${fs.readFileSync(logoPath).toString("base64")}`;
-      break;
-    }
-  }
-} catch {
-  // logo indisponible : on continue sans
-}
-
 function dessinerEntete(doc: jsPDF, pageW: number, hauteur: number, reference: string, sousTitre: string) {
-  if (logoDataUrl) {
-    try {
-      const largeurLogo = 20;
-      const hLogo = Math.round((largeurLogo * 2) / 3);
-      doc.addImage(logoDataUrl, "PNG", 14, hauteur / 2 - hLogo / 2 - 2, largeurLogo, hLogo);
-    } catch {
-      // ignore
-    }
-  }
-  const textX = logoDataUrl ? 38 : 14;
+  const largeurLogo = dessinerLogo(doc, 14, hauteur / 2 - 2, 20, 14);
+  const textX = largeurLogo > 0 ? 14 + largeurLogo + 4 : 14;
   doc.setTextColor(...ARDOISE);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12.5);
@@ -64,7 +47,7 @@ function dessinerEntete(doc: jsPDF, pageW: number, hauteur: number, reference: s
   doc.text(`${reference}  —  ${sousTitre}`, textX, hauteur / 2 + 2.5);
 
   doc.setFontSize(7);
-  doc.text("FleetGuardian — Direction Exploitation", pageW - 14, hauteur / 2 - 4, { align: "right" });
+  doc.text(`${BRAND_LABEL} — Direction Exploitation`, pageW - 14, hauteur / 2 - 4, { align: "right" });
 
   doc.setDrawColor(...BORD);
   doc.setLineWidth(0.4);
@@ -99,11 +82,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { id: idParam } = await params;
-    const id = parseInt(idParam);
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "ID invalide" }, { status: 400 });
-    }
+    const id = parseId(idParam);
 
     const dossier = await prisma.carburant.findUnique({
       where: { id },
@@ -137,9 +120,12 @@ export async function GET(
       d ? new Date(d).toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "—";
     const fmtMontant = (m?: number | null) => `${fmt(m || 0)} F`;
 
-    const totalPrevision = dossier.mouvements
-      .filter((m) => m.typeOperation === "PREVISION")
-      .reduce((s, m) => s + m.montant, 0);
+    // Prévision = prévision du voyage (stockée à la création) + mouvements PREVISION,
+    // même règle que recalculerTotauxCarburant (budget-server).
+    const totalPrevision = previsionDossier(
+      dossier.voyage?.montantPrevisionCarburant ?? 0,
+      dossier.mouvements
+    );
     const totalDepenses = dossier.mouvements
       .filter((m) => m.typeOperation !== "PREVISION")
       .reduce((s, m) => s + m.montant, 0);
@@ -287,11 +273,11 @@ export async function GET(
     return new NextResponse(pdfBuffer, {
       headers: {
         "Content-Type": "application/pdf",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": `attachment; filename="Dossier_Carburant_${dossier.id}.pdf"`,
       },
     });
   } catch (error) {
-    console.error("Erreur GET /api/carburant/[id]/fiche:", error);
-    return NextResponse.json({ error: "Erreur lors de la génération de la fiche" }, { status: 500 });
+    return handleApiError(error, "GET /api/carburant/[id]/fiche", "Erreur lors de la génération de la fiche");
   }
 }

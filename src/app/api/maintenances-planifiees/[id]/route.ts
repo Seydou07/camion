@@ -1,7 +1,23 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import { appliquerVidangeSiNecessaire } from "@/lib/budget-server";
+import {
+  ApiError,
+  STATUTS_MAINTENANCE,
+  handleApiError,
+  optDate,
+  optEnum,
+  optInt,
+  optString,
+  parseId,
+  readJsonObject,
+  reqInt,
+  reqString,
+  requireWrite,
+} from "@/lib/api";
+import { statutMaintenance } from "@/lib/maintenance";
 
 // PUT /api/maintenances-planifiees/[id] - Modifier ou réaliser une planification
 export async function PUT(
@@ -9,72 +25,91 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const maintenanceId = parseInt(id);
-    const body = await request.json();
+    const maintenanceId = parseId(id);
+    const body = await readJsonObject(request);
 
-    // Récupérer l'entretien actuel
-    const current = await prisma.maintenancePlanifiee.findUnique({
-      where: { id: maintenanceId },
-      include: { camion: true },
-    });
+    const statutDemande = optEnum(body.statut, STATUTS_MAINTENANCE, "Statut");
 
-    if (!current) {
-      return NextResponse.json(
-        { error: "Planification introuvable" },
-        { status: 404 }
-      );
-    }
-
-    const { statut, type, description, frequenceKilometrage, kilometrageDernier, kilometrageCible, dateLimite } = body;
-
-    // Mise à jour de l'entretien
-    const updated = await prisma.maintenancePlanifiee.update({
-      where: { id: maintenanceId },
-      data: {
-        type: type !== undefined ? type : current.type,
-        description: description !== undefined ? description : current.description,
-        frequenceKilometrage: frequenceKilometrage !== undefined ? (frequenceKilometrage ? parseInt(frequenceKilometrage) : null) : current.frequenceKilometrage,
-        kilometrageDernier: kilometrageDernier !== undefined ? parseInt(kilometrageDernier) : current.kilometrageDernier,
-        kilometrageCible: kilometrageCible !== undefined ? parseInt(kilometrageCible) : current.kilometrageCible,
-        dateLimite: dateLimite !== undefined ? (dateLimite ? new Date(dateLimite) : null) : current.dateLimite,
-        statut: statut !== undefined ? statut : current.statut,
-      },
-    });
-
-    // Si on marque comme "realise" et que l'entretien est récurrent (a une fréquence)
-    if (statut === "realise" && current.statut !== "realise" && updated.frequenceKilometrage) {
-      const nouveauDernier = updated.kilometrageCible; // Le kilométrage auquel c'était censé être fait
-      const nouveauCible = nouveauDernier + updated.frequenceKilometrage;
-      
-      // Auto-créer la planification du cycle suivant
-      await prisma.maintenancePlanifiee.create({
-        data: {
-          camionId: current.camionId,
-          type: updated.type,
-          description: `Cycle suivant auto-planifié (fréquence : ${updated.frequenceKilometrage} km)`,
-          frequenceKilometrage: updated.frequenceKilometrage,
-          kilometrageDernier: nouveauDernier,
-          kilometrageCible: nouveauCible,
-          statut: current.camion.kilometrageActuel >= nouveauCible ? "en_retard" : "planifie",
-        },
+    const { updated, previousStatut } = await prisma.$transaction(async (tx) => {
+      const current = await tx.maintenancePlanifiee.findUnique({
+        where: { id: maintenanceId },
+        include: { camion: { select: { kilometrageActuel: true } } },
       });
-    }
+      if (!current) throw new ApiError("Planification introuvable", 404);
 
-    await logHistory("update", "maintenance", maintenanceId, `Maintenance ${updated.type || current.type} ${statut ? "→ " + statut : "modifiée"}`);
+      const data: Prisma.MaintenancePlanifieeUpdateInput = {};
+      if (body.type !== undefined) data.type = reqString(body.type, "Type", 50);
+      if (body.description !== undefined) data.description = optString(body.description, 5000);
+      if (body.frequenceKilometrage !== undefined)
+        data.frequenceKilometrage = optInt(body.frequenceKilometrage, "Fréquence (km)", { min: 1, max: 1_000_000 });
+      if (body.kilometrageDernier !== undefined)
+        data.kilometrageDernier = reqInt(body.kilometrageDernier, "Dernier kilométrage", { min: 0 });
+      if (body.kilometrageCible !== undefined)
+        data.kilometrageCible = reqInt(body.kilometrageCible, "Kilométrage cible", { min: 0 });
+      if (body.dateLimite !== undefined) data.dateLimite = optDate(body.dateLimite, "Date limite");
+
+      const cible = (data.kilometrageCible as number | undefined) ?? current.kilometrageCible;
+      const dateLimite =
+        data.dateLimite !== undefined ? (data.dateLimite as Date | null) : current.dateLimite;
+      const kmActuel = current.camion.kilometrageActuel;
+
+      // Statut : explicite (realise/annule) ou recalculé si la tâche reste active.
+      const base = statutDemande ?? current.statut;
+      data.statut =
+        base === "planifie" || base === "en_retard"
+          ? statutMaintenance("planifie", kmActuel, cible, dateLimite)
+          : base;
+
+      const result = await tx.maintenancePlanifiee.update({
+        where: { id: maintenanceId },
+        data,
+      });
+
+      // Réalisation d'une tâche récurrente : planifie automatiquement le cycle suivant,
+      // à partir du kilométrage réel de réalisation (ou du compteur actuel).
+      if (result.statut === "realise" && current.statut !== "realise") {
+        const kmRealisation =
+          optInt(body.kilometrageRealisation, "Kilométrage de réalisation", { min: 0 }) ??
+          (kmActuel > 0 ? kmActuel : result.kilometrageCible);
+
+        if (result.type === "vidange") {
+          await appliquerVidangeSiNecessaire(result.camionId, "vidange", "terminee", kmRealisation, tx);
+        }
+
+        if (result.frequenceKilometrage) {
+          const nouveauCible = kmRealisation + result.frequenceKilometrage;
+          await tx.maintenancePlanifiee.create({
+            data: {
+              camionId: result.camionId,
+              type: result.type,
+              description: `Cycle suivant auto-planifié (fréquence : ${result.frequenceKilometrage} km)`,
+              frequenceKilometrage: result.frequenceKilometrage,
+              kilometrageDernier: kmRealisation,
+              kilometrageCible: nouveauCible,
+              statut: statutMaintenance("planifie", kmActuel, nouveauCible, null),
+            },
+          });
+        }
+      }
+
+      return { updated: result, previousStatut: current.statut };
+    });
+
+    await logHistory(
+      "update",
+      "maintenance",
+      maintenanceId,
+      `Maintenance ${updated.type} ${updated.statut !== previousStatut ? "→ " + updated.statut : "modifiée"}`,
+      auth.userId
+    );
 
     return NextResponse.json(updated);
   } catch (error) {
-    console.error("Erreur PUT /api/maintenances-planifiees/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la modification de la planification" },
-      { status: 500 }
-    );
+    return handleApiError(error, "PUT /api/maintenances-planifiees/[id]", "Erreur lors de la modification de la planification");
   }
 }
 
@@ -84,29 +119,20 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const maintenanceId = parseInt(id);
+    const maintenanceId = parseId(id);
 
-    const maintenance = await prisma.maintenancePlanifiee.findUnique({
+    const maintenance = await prisma.maintenancePlanifiee.delete({
       where: { id: maintenanceId },
       select: { type: true },
     });
-    await prisma.maintenancePlanifiee.delete({
-      where: { id: maintenanceId },
-    });
-    await logHistory("delete", "maintenance", maintenanceId, `Suppression de la planification ${maintenance?.type || ""}`);
+    await logHistory("delete", "maintenance", maintenanceId, `Suppression de la planification ${maintenance.type}`, auth.userId);
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/maintenances-planifiees/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression de la planification" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/maintenances-planifiees/[id]", "Erreur lors de la suppression de la planification");
   }
 }

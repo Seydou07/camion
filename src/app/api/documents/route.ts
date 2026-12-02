@@ -1,35 +1,58 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { supabase } from "@/lib/supabase";
 import { logHistory } from "@/lib/history";
-import { canWrite, hasRole } from "@/lib/rbac";
+import {
+  ApiError,
+  CATEGORIES_DOCUMENT,
+  ENTITES_DOCUMENT,
+  handleApiError,
+  optDate,
+  optEnum,
+  optId,
+  optString,
+  queryFilter,
+  randomStorageName,
+  requireRoles,
+  requireWrite,
+  validateUpload,
+} from "@/lib/api";
+import { ROLES } from "@/lib/rbac";
+import { canonicalStorageUrl } from "@/lib/storage";
+import { entiteTypePourCategorie, typesPourCategorie } from "@/lib/documents";
+
+export const dynamic = "force-dynamic";
+
+const TYPES_FICHIER = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+const MAX_SIZE = 8 * 1024 * 1024;
 
 // GET /api/documents?categorie=&entiteType=&entiteId=&type=&statut=&search=
+// Réservé admin/gestionnaire : contient des pièces personnelles (CNIB, permis, contrats).
 export async function GET(request: NextRequest) {
   try {
-    const permitted = await hasRole(["admin", "gestionnaire"]);
-    if (!permitted.ok) {
-      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
-    }
+    const auth = await requireRoles(ROLES.WRITE);
+    if (auth instanceof NextResponse) return auth;
 
     const { searchParams } = new URL(request.url);
-    const categorie = searchParams.get("categorie");
-    const entiteType = searchParams.get("entiteType");
-    const entiteId = searchParams.get("entiteId");
-    const type = searchParams.get("type");
-    const statut = searchParams.get("statut") || "actif";
-    const search = searchParams.get("search");
+    const categorie = queryFilter(searchParams.get("categorie"));
+    const entiteType = queryFilter(searchParams.get("entiteType"));
+    const entiteId = optId(searchParams.get("entiteId"), "entiteId");
+    const type = queryFilter(searchParams.get("type"));
+    const statut = queryFilter(searchParams.get("statut") || "actif");
+    const search = queryFilter(searchParams.get("search"));
 
-    const where: Record<string, unknown> = {};
-    if (categorie && categorie !== "tous") where.categorie = categorie;
-    if (entiteType && entiteType !== "tous") where.entiteType = entiteType;
-    if (entiteId && entiteId !== "tous") where.entiteId = parseInt(entiteId);
-    if (type && type !== "tous") where.type = type;
-    if (statut && statut !== "tous") where.statut = statut;
+    const where: Prisma.DocumentWhereInput = {};
+    if (categorie) where.categorie = categorie;
+    if (entiteType) where.entiteType = entiteType;
+    if (entiteId) where.entiteId = entiteId;
+    if (type) where.type = type;
+    if (statut) where.statut = statut;
     if (search) {
       where.OR = [
-        { nom: { contains: search } },
-        { reference: { contains: search } },
+        { nom: { contains: search, mode: "insensitive" } },
+        { reference: { contains: search, mode: "insensitive" } },
       ];
     }
 
@@ -38,141 +61,123 @@ export async function GET(request: NextRequest) {
       orderBy: [{ statut: "asc" }, { createdAt: "desc" }],
     });
 
-    return NextResponse.json(documents);
+    return NextResponse.json(await signerUrlsStockage(documents));
   } catch (error) {
-    console.error("Erreur GET /api/documents:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des documents" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/documents", "Erreur lors de la récupération des documents");
   }
 }
 
 // POST /api/documents - Upload multipart (fichier + métadonnées)
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const formData = await request.formData();
-    const upload = formData.get("file");
+    const file = await validateUpload(formData.get("file"), TYPES_FICHIER, MAX_SIZE);
 
-    if (!upload || typeof (upload as File).arrayBuffer !== "function") {
-      return NextResponse.json({ error: "Aucun fichier reçu" }, { status: 400 });
-    }
+    const field = (k: string) => {
+      const v = formData.get(k);
+      return typeof v === "string" ? v : null;
+    };
 
-    const file = upload as File;
-    const supportedTypes = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
-    if (!supportedTypes.includes(file.type)) {
-      return NextResponse.json(
-        { error: "Format non pris en charge (JPG, PNG, WEBP ou PDF)" },
-        { status: 400 }
-      );
-    }
+    const nom = optString(field("nom"), 200);
+    const type = optString(field("type"), 50);
+    const categorieRaw = field("categorie");
+    const entiteTypeRaw = field("entiteType");
 
-    const MAX_SIZE = 8 * 1024 * 1024;
-    if (file.size > MAX_SIZE) {
-      return NextResponse.json(
-        { error: "Fichier trop volumineux (maximum 8 Mo)" },
-        { status: 400 }
-      );
-    }
-
-    const nom = (formData.get("nom") as string)?.trim();
-    const type = formData.get("type") as string;
-    const categorie = formData.get("categorie") as string;
-    const entiteTypeRaw = formData.get("entiteType") as string | null;
-    const entiteIdRaw = formData.get("entiteId") as string | null;
-    const reference = (formData.get("reference") as string)?.trim() || null;
-    const dateExpirationRaw = formData.get("dateExpiration") as string | null;
-    const notes = (formData.get("notes") as string)?.trim() || null;
-
-    if (!nom || !type || !categorie || !entiteTypeRaw) {
+    if (!nom || !type || !categorieRaw || !entiteTypeRaw) {
       return NextResponse.json(
         { error: "Nom, type et catégorie sont requis" },
         { status: 400 }
       );
     }
+    if (!/^[a-z0-9_]+$/.test(type)) {
+      return NextResponse.json({ error: "Type de document invalide" }, { status: 400 });
+    }
 
-    const entiteId =
-      entiteIdRaw && entiteIdRaw !== "null" ? parseInt(entiteIdRaw) : null;
+    // La catégorie sert de préfixe de chemin dans le stockage : énumération stricte
+    // (empêche toute traversée de répertoire du type "../").
+    const categorie = optEnum(categorieRaw, CATEGORIES_DOCUMENT, "Catégorie", "entreprise");
+    const entiteType = optEnum(entiteTypeRaw, ENTITES_DOCUMENT, "Type d'entité", "GLOBAL");
+    const entiteIdRaw = field("entiteId");
+    const entiteId = entiteIdRaw && entiteIdRaw !== "null" ? optId(entiteIdRaw, "entiteId") : null;
+    // Cohérence catégorie / type d'entité / type de document (config partagée lib/documents)
+    if (entiteType !== entiteTypePourCategorie(categorie)) {
+      throw new ApiError("Type d'entité incohérent avec la catégorie");
+    }
+    if (!typesPourCategorie(categorie).some((t) => t.value === type)) {
+      throw new ApiError("Type de document non valide pour cette catégorie");
+    }
+    if (categorie !== "entreprise") {
+      if (!entiteId) throw new ApiError("entiteId est obligatoire pour cette catégorie");
+      const existe =
+        entiteType === "CAMION"
+          ? await prisma.camion.count({ where: { id: entiteId } })
+          : entiteType === "CHAUFFEUR"
+            ? await prisma.chauffeur.count({ where: { id: entiteId } })
+            : await prisma.voyage.count({ where: { id: entiteId } });
+      if (!existe) throw new ApiError("Entité liée introuvable", 404);
+    } else if (entiteId) {
+      throw new ApiError("Un document d'entreprise ne doit pas être lié à une entité");
+    }
+    const reference = optString(field("reference"), 100);
+    const dateExpiration = optDate(field("dateExpiration"), "Date d'expiration");
+    const notes = optString(field("notes"), 5000);
 
-    // Téléversement vers Supabase Storage
-    const safeName = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const path = `${categorie}/${safeName}`;
-    const buffer = await file.arrayBuffer();
+    const path = `${categorie}/${randomStorageName(file.extension)}`;
 
-    const { data: uploadData, error: uploadError } = await supabase.storage
+    const { error: uploadError } = await supabase.storage
       .from("documents")
-      .upload(path, buffer, {
-        contentType: file.type,
+      .upload(path, file.buffer, {
+        contentType: file.mimeType,
         cacheControl: "3600",
         upsert: false,
       });
 
-    if (uploadError || !uploadData) {
+    if (uploadError) {
       console.error("Erreur Supabase Storage:", uploadError);
       return NextResponse.json(
-        {
-          error:
-            "Échec du téléversement du fichier. Vérifiez le bucket 'documents' dans Supabase Storage.",
-        },
-        { status: 500 }
+        { error: "Échec du téléversement du fichier" },
+        { status: 502 }
       );
     }
 
-    const {
-      data: { publicUrl },
-    } = supabase.storage.from("documents").getPublicUrl(path);
+    // Référence stable en base ; servie uniquement via URL signée (bucket privé).
+    const cheminFichier = canonicalStorageUrl({ bucket: "documents", path });
 
-    // Remplacement : archive l'ancien document actif du même type pour la même entité
-    if (type !== "autre" && entiteTypeRaw !== "GLOBAL") {
-      await prisma.document.updateMany({
-        where: {
+    const document = await prisma.$transaction(async (tx) => {
+      // Remplacement : archive l'ancien document actif du même type pour la même entité
+      // Jamais avec entiteId null : sinon TOUS les documents de ce type seraient archivés.
+      if (type !== "autre" && entiteType !== "GLOBAL" && entiteId !== null) {
+        await tx.document.updateMany({
+          where: { type, categorie, entiteType, entiteId, statut: "actif" },
+          data: { statut: "archive" },
+        });
+      }
+
+      return tx.document.create({
+        data: {
+          nom,
           type,
           categorie,
-          entiteType: entiteTypeRaw,
+          entiteType,
           entiteId,
-          statut: "actif",
+          reference,
+          dateExpiration,
+          notes,
+          cheminFichier,
+          nomFichier: file.originalName,
+          mimeType: file.mimeType,
+          tailleOctets: file.size,
         },
-        data: { statut: "archive" },
       });
-    }
-
-    const dateExpiration = dateExpirationRaw ? new Date(dateExpirationRaw) : null;
-
-    const document = await prisma.document.create({
-      data: {
-        nom,
-        type,
-        categorie,
-        entiteType: entiteTypeRaw,
-        entiteId,
-        reference,
-        dateExpiration,
-        notes,
-        cheminFichier: publicUrl,
-        nomFichier: file.name,
-        mimeType: file.type,
-        tailleOctets: file.size,
-      },
     });
 
-    await logHistory(
-      "create",
-      "document",
-      document.id,
-      `Document « ${nom} » ajouté (${categorie})`
-    );
+    await logHistory("create", "document", document.id, `Document « ${nom} » ajouté (${categorie})`, auth.userId);
 
-    return NextResponse.json(document, { status: 201 });
+    return NextResponse.json(await signerUrlsStockage(document), { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/documents:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de l'ajout du document" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/documents", "Erreur lors de l'ajout du document");
   }
 }

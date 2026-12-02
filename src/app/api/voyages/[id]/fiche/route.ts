@@ -2,8 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import fs from "fs";
-import path from "path";
+import { handleApiError, parseId, requireAuth } from "@/lib/api";
+import { syntheseCarburantVoyage } from "@/lib/budget";
+import {
+  BRAND_LABEL,
+  BRAND_PRIMARY_RGB,
+  dessinerLogo,
+} from "@/lib/brand-pdf";
+
+export const dynamic = "force-dynamic";
 
 type DocWithTable = jsPDF & { lastAutoTable: { finalY: number } };
 
@@ -21,11 +28,11 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { id: idParam } = await params;
-    const id = parseInt(idParam);
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "ID invalide" }, { status: 400 });
-    }
+    const id = parseId(idParam);
 
     const voyage = await prisma.voyage.findUnique({
       where: { id },
@@ -62,21 +69,6 @@ export async function GET(
       where: { entiteType: "VOYAGE", entiteId: id },
     });
 
-    // Logo (version allégée privilégiée pour un PDF plus léger)
-    let logoDataUrl: string | null = null;
-    try {
-      for (const file of ["logo-small.png", "logo.png"]) {
-        const logoPath = path.join(process.cwd(), "public", file);
-        if (fs.existsSync(logoPath)) {
-          const b64 = fs.readFileSync(logoPath).toString("base64");
-          logoDataUrl = `data:image/png;base64,${b64}`;
-          break;
-        }
-      }
-    } catch {
-      // Logo non disponible, on continue sans
-    }
-
     const fmtDate = (d?: Date | string | null) =>
       d ? new Date(d).toLocaleDateString("fr-FR") : "—";
     const fmtDateHeure = (d?: Date | string | null) =>
@@ -90,12 +82,17 @@ export async function GET(
 
     // Consommation
     const litresConsommes = voyage.litresConsommes ?? null;
-    const coutCarburant = voyage.coutCarburantReel ?? 0;
+    // Carburant réel = tous les mouvements réels du dossier (tickets + clôture + ajustements) ;
+    // écart carburant = réel carburant − prévision carburant (prévision voyage + PREVISION).
+    const synthese = syntheseCarburantVoyage(
+      voyage.montantPrevisionCarburant ?? 0,
+      voyage.carburant?.mouvements ?? []
+    );
+    const coutCarburant = voyage.carburant ? synthese.coutCarburantReel : voyage.coutCarburantReel ?? 0;
     const coutPeages = voyage.coutPeages ?? 0;
     const autresCouts = voyage.autresCouts ?? 0;
-    const totalReel = coutCarburant + coutPeages + autresCouts;
-    const prevision = voyage.montantPrevisionCarburant ?? 0;
-    const ecart = prevision > 0 ? totalReel - prevision : null;
+    const prevision = synthese.previsionCarburant;
+    const ecart = prevision > 0 ? coutCarburant - prevision : null;
     const consoMoyenne =
       distance && distance > 0 && litresConsommes && litresConsommes > 0
         ? Math.round((litresConsommes / distance) * 1000) / 10
@@ -109,23 +106,13 @@ export async function GET(
     doc.setFillColor(15, 23, 42);
     doc.rect(0, 0, 210, 38, "F");
 
-    // Ligne décorative bleue
-    doc.setFillColor(59, 130, 246);
+    // Ligne décorative aux couleurs de la marque
+    doc.setFillColor(...BRAND_PRIMARY_RGB);
     doc.rect(0, 38, 210, 2, "F");
 
-    // Logo
-    if (logoDataUrl) {
-      try {
-        // Logo au format 3:2 (largeur:hauteur)
-        const largeurLogo = 20;
-        const hLogo = Math.round((largeurLogo * 2) / 3);
-        doc.addImage(logoDataUrl, "PNG", 14, 10 - hLogo / 2, largeurLogo, hLogo);
-      } catch {
-        // ignore logo error
-      }
-    }
-
-    const textStartX = logoDataUrl ? 40 : 14;
+    // Logo (proportions respectées ; fond sombre cohérent avec le bandeau)
+    const largeurLogo = dessinerLogo(doc, 14, 19, 22, 22);
+    const textStartX = largeurLogo > 0 ? 14 + largeurLogo + 6 : 14;
 
     // Titre
     doc.setTextColor(255, 255, 255);
@@ -145,6 +132,7 @@ export async function GET(
 
     // Date édition à droite
     doc.setFontSize(8);
+    doc.text(BRAND_LABEL, 196, 10, { align: "right" });
     doc.text(`Édité le ${new Date().toLocaleDateString("fr-FR")}`, 196, 15, { align: "right" });
     if (voyage.dateFin) {
       doc.text(`Clôturé le ${fmtDate(voyage.dateFin)}`, 196, 20, { align: "right" });
@@ -164,7 +152,7 @@ export async function GET(
       startY: y + 3,
       theme: "grid",
       styles: { fontSize: 9, cellPadding: 3, textColor: [30, 41, 59] },
-      headStyles: { fillColor: false, textColor: [14, 116, 189], fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
+      headStyles: { fillColor: false, textColor: BRAND_PRIMARY_RGB, fontStyle: "bold", lineWidth: 0.3, lineColor: [203, 213, 225] },
       head: [["Élément", "Détail"]],
       columnStyles: { 0: { cellWidth: 55 } },
       body: [
@@ -206,7 +194,7 @@ export async function GET(
         ["Coût carburant réel", fmtMontant(coutCarburant)],
         ["Litres consommés", litresConsommes != null ? `${fmt(litresConsommes)} L` : "—"],
         ["Consommation moyenne", consoMoyenne != null ? `${consoMoyenne} L/100 km` : "—"],
-        ["Écart budget / réel", ecart != null ? `${ecart >= 0 ? "+" : "-"}${fmtMontant(Math.abs(ecart))}` : "—"],
+        ["Écart carburant (réel − prévu)", ecart != null ? `${ecart >= 0 ? "+" : "-"}${fmtMontant(Math.abs(ecart))}` : "—"],
       ],
     });
 
@@ -271,7 +259,7 @@ export async function GET(
     fraisRows.push(["TOTAL RÉEL", fmtMontant(totalFrais)]);
     if (prevision > 0) {
       fraisRows.push(["Budget prévu", fmtMontant(prevision)]);
-      fraisRows.push(["Écart", `${ecart != null ? (ecart >= 0 ? "+" : "-") + fmtMontant(Math.abs(ecart)) : "—"}`]);
+      fraisRows.push(["Écart carburant", `${ecart != null ? (ecart >= 0 ? "+" : "-") + fmtMontant(Math.abs(ecart)) : "—"}`]);
     }
 
     autoTable(doc, {
@@ -482,7 +470,7 @@ export async function GET(
       doc.setFontSize(7);
       doc.setTextColor(148, 163, 184);
       doc.text(
-        `FleetGuardian — Rapport de voyage ${voyage.numeroVoyage} — Page ${i}/${pageCount} — Document généré automatiquement`,
+        `${BRAND_LABEL} — Rapport de voyage ${voyage.numeroVoyage} — Page ${i}/${pageCount} — Document généré automatiquement`,
         14,
         292
       );
@@ -497,14 +485,11 @@ export async function GET(
     return new NextResponse(pdfBuffer, {
       headers: {
         "Content-Type": "application/pdf",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": `attachment; filename="Rapport_Voyage_${voyage.numeroVoyage}.pdf"`,
       },
     });
   } catch (error) {
-    console.error("Erreur GET /api/voyages/[id]/fiche:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la génération du rapport de voyage" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/voyages/[id]/fiche", "Erreur lors de la génération du rapport de voyage");
   }
 }

@@ -1,60 +1,46 @@
 import { NextRequest, NextResponse } from "next/server";
 import { supabase } from "@/lib/supabase";
-import { canWrite } from "@/lib/rbac";
+import { canonicalStorageUrl, signerChemin } from "@/lib/storage";
+import { handleApiError, randomStorageName, requireWrite, validateUpload } from "@/lib/api";
 
+const TYPES_RECU = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+const MAX_SIZE = 8 * 1024 * 1024;
+
+// POST /api/uploads/receipts - téléverse un reçu (image ou PDF) et renvoie son URL
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const formData = await request.formData();
-    const upload = formData.get("file");
+    const file = await validateUpload(formData.get("file"), TYPES_RECU, MAX_SIZE);
 
-    if (!upload || typeof (upload as any).arrayBuffer !== "function") {
-      return NextResponse.json({ error: "Aucun fichier reçu" }, { status: 400 });
-    }
+    // Nom de stockage aléatoire : aucune donnée fournie par le client dans le chemin.
+    const storageName = randomStorageName(file.extension);
 
-    const file = upload as File;
-    const supportedTypes = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
-    if (!supportedTypes.includes(file.type)) {
-      return NextResponse.json({ error: "Format de fichier non pris en charge" }, { status: 400 });
-    }
-
-    const safeName = `${Date.now()}-${file.name.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-    const buffer = await file.arrayBuffer();
-
-    // Upload vers Supabase Storage
-    const { data, error } = await supabase.storage
-      .from("receipts")
-      .upload(safeName, buffer, {
-        contentType: file.type,
-        cacheControl: "3600",
-        upsert: false,
-      });
+    const { error } = await supabase.storage.from("receipts").upload(storageName, file.buffer, {
+      contentType: file.mimeType,
+      cacheControl: "3600",
+      upsert: false,
+    });
 
     if (error) {
       console.error("Erreur Supabase Storage:", error);
-      throw error;
+      return NextResponse.json({ error: "Échec du téléversement du reçu" }, { status: 502 });
     }
 
-    // Récupérer l'URL publique
-    const { data: { publicUrl } } = supabase.storage
-      .from("receipts")
-      .getPublicUrl(safeName);
+    // Bucket privé : on renvoie une URL signée (aperçu immédiat). Renvoyée telle quelle
+    // lors de l'enregistrement du mouvement, elle est normalisée côté serveur (safeFileUrl).
+    const ref = { bucket: "receipts" as const, path: storageName };
+    const url = (await signerChemin(ref)) ?? canonicalStorageUrl(ref);
 
     return NextResponse.json({
-      url: publicUrl,
-      fileName: file.name,
-      mimeType: file.type,
+      url,
+      fileName: file.originalName,
+      mimeType: file.mimeType,
       size: file.size,
     });
   } catch (error) {
-    console.error("Erreur POST /api/uploads/receipts:", error);
-    return NextResponse.json(
-      { error: "Erreur lors du téléversement du reçu" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/uploads/receipts", "Erreur lors du téléversement du reçu");
   }
 }

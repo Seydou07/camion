@@ -11,7 +11,7 @@ const ADMIN_ONLY: Role[] = ["admin"]; // Gestion des utilisateurs / rôles
 export async function getSessionRole(): Promise<Role | null> {
   try {
     const session = await getServerSession(authOptions);
-    const role = (session?.user as any)?.role;
+    const role = (session?.user as { role?: Role } | undefined)?.role;
     return role && ALL_ROLES.includes(role) ? (role as Role) : null;
   } catch {
     return null;
@@ -56,7 +56,7 @@ export function roleLabel(role?: string | null): string {
     case "gestionnaire":
       return "Gestionnaire";
     case "utilisateur":
-      return "Utilisateur";
+      return "Lecture seule";
     default:
       return "Sans rôle";
   }

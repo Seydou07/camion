@@ -1,89 +1,140 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Gestion de flotte — camions, chauffeurs, voyages
 
-## Getting Started
+Application web (PWA, mobile d'abord) de gestion d'une flotte de camions pour une
+entreprise de transport au Burkina Faso : véhicules, chauffeurs titulaires et
+apprentis, voyages, carburant (prévisions, tickets, reçus), réparations et pièces,
+maintenance planifiée, documents (cartes grises, assurances, CNIB, permis…),
+budget par véhicule, rapports PDF/Excel et journal des actions.
 
-First, run the development server:
+Interface en français, montants en francs CFA (F).
+
+## Modules
+
+| Écran | Rôle |
+|---|---|
+| Tableau de bord | Disponibilité de la flotte, voyages en route, dépenses du mois, échéances, entretien à prévoir, budgets, alertes de stock |
+| Voyages | Démarrage, tickets carburant, clôture en deux étapes, fiche voyage (`/voyages/[id]`) et fiche PDF |
+| Carburant | Dossiers par voyage, budgets par camion, contrôle des anomalies (dépassements, reçus manquants, prix au litre hors norme) |
+| Camions | Liste, fiche véhicule à onglets, échéances administratives, coûts et consommation |
+| Maintenance | Plan d'entretien, réparations avec pièces (achat direct ou prélevées au stock), alertes |
+| Stock pièces | Articles, entrées / sorties / inventaires, valorisation au coût moyen pondéré, réapprovisionnement |
+| Chauffeurs | Titulaires et apprentis, CNIB, affectations, voyages |
+| Documents | Pièces par véhicule, chauffeur, voyage ou entreprise, avec suivi des expirations |
+| Rapports | Indicateurs par période et par camion, graphiques, exports PDF / Excel, envoi par e-mail |
+| Administration | Utilisateurs, journal d'activité, paramètres (prix du carburant, seuils d'alerte, budget) |
+
+Conventions d'interface : [`docs/ui-guidelines.md`](docs/ui-guidelines.md).
+Décisions d'architecture : [`docs/decisions.md`](docs/decisions.md).
+Identité visuelle (logo, nom) : [`src/config/brand.ts`](src/config/brand.ts) et `public/brand/`.
+
+## Stack
+
+- **Next.js 16** (App Router, route handlers dans `src/app/api`, middleware = `src/proxy.ts`)
+- **React 19**, Tailwind CSS 4, SWR, Recharts
+- **Prisma 5** + **PostgreSQL** (Supabase)
+- **NextAuth v4** (identifiants email / mot de passe, sessions JWT, mots de passe hachés bcrypt)
+- **Supabase Storage** pour les fichiers (reçus, documents, photos), servis par URL signées
+- jsPDF / ExcelJS pour les exports
+
+## Démarrage local
+
+Prérequis : Node.js 20+, une base PostgreSQL (projet Supabase ou Postgres local).
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm install                 # lance aussi `prisma generate`
+cp .env.example .env        # puis renseigner les valeurs (voir ci-dessous)
+npx prisma migrate deploy   # applique les migrations du dossier prisma/migrations
+npm run dev                 # http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Créer le premier administrateur (base vide) :
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- soit `ADMIN_SEED_PASSWORD="..." npx prisma db seed` (⚠ efface la base puis charge le jeu de données initial) ;
+- soit `POST /api/admin/seed` avec `{ "secret": "<ADMIN_SEED_SECRET>" }` (voir « Initialisation »).
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Changer le mot de passe administrateur dès la première connexion.
 
-## Learn More
+## Variables d'environnement
 
-To learn more about Next.js, take a look at the following resources:
+Modèle complet : [`.env.example`](.env.example). Ne jamais commiter de fichier `.env`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+| Variable | Rôle | Exemple (factice) |
+|---|---|---|
+| `DATABASE_URL` | Connexion PostgreSQL de l'application (pooler) | `postgresql://postgres.<projet>:<mdp>@<hote>.pooler.supabase.com:6543/postgres?pgbouncer=true` |
+| `DIRECT_URL` | Connexion directe pour les migrations Prisma | `postgresql://postgres.<projet>:<mdp>@<hote>.pooler.supabase.com:5432/postgres` |
+| `NEXTAUTH_SECRET` | Clé de signature des sessions (≥ 32 caractères aléatoires) | `openssl rand -base64 32` |
+| `NEXTAUTH_URL` | URL publique de l'application | `https://flotte.exemple.bf` |
+| `NEXT_PUBLIC_SUPABASE_URL` | URL du projet Supabase | `https://<projet>.supabase.co` |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Clé publique Supabase (repli si pas de clé service) | `<cle-anon>` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Clé serveur Supabase (stockage privé, URL signées) — **jamais côté navigateur** | `<cle-service-role>` |
+| `ADMIN_SEED_SECRET` | Secret (≥ 16 caractères) exigé par `/api/admin/seed` ; absent = route désactivée | `<secret-long>` |
+| `ADMIN_SEED_EMAIL` | Email du premier administrateur | `admin@exemple.bf` |
+| `ADMIN_SEED_PASSWORD` | Mot de passe initial (≥ 12 caractères) ; sinon généré et renvoyé une fois | `<mot-de-passe-fort>` |
+| `ALLOW_ADMIN_SEED` | `true` pour autoriser le seed en production (à remettre à `false` ensuite) | `false` |
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Scripts
 
-## Deploy on Vercel
+| Commande | Description |
+|---|---|
+| `npm run dev` | Serveur de développement |
+| `npm run build` | `prisma generate` + build de production |
+| `npm start` | Démarre le build de production |
+| `npm run lint` | ESLint |
+| `npm run db:migrate` | `prisma migrate dev` (développement uniquement) |
+| `npm run db:status` | État des migrations |
+| `npx tsc --noEmit -p .` | Vérification des types |
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Rôles et droits
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Rôle | Droits |
+|---|---|
+| `admin` | Tout, y compris gestion des comptes, suppression des chauffeurs, des voyages clôturés et corrections de kilométrage à la baisse |
+| `gestionnaire` | Lecture et écriture sur toute l'exploitation (camions, chauffeurs, voyages, carburant, réparations, maintenance, documents, paramètres) ; consultation du journal |
+| `utilisateur` | Lecture seule (pas d'accès aux documents personnels ni au journal) |
 
+Chaque route `/api/*` vérifie elle-même la session et le rôle (`src/lib/api.ts` :
+`requireAuth`, `requireWrite`, `requireAdmin`) ; le rôle est relu en base à chaque
+requête, donc un compte supprimé ou rétrogradé perd ses droits immédiatement.
+`src/proxy.ts` ne protège que les pages.
 
+## Règles métier principales
 
-## Informations de Déploiement (Privé)
+- Un camion n'a qu'un voyage `EN_COURS` ; un chauffeur/apprenti n'est que sur un voyage en cours.
+- Le kilométrage d'un camion n'avance que vers le haut (voyages, tickets, réparations).
+- Clôture d'un voyage : km d'arrivée > km de départ, transaction unique (dépense carburant,
+  reçus, panne → réparation, péages → documents, kilométrage, budget).
+- Totaux des dossiers carburant toujours recalculés depuis les mouvements.
+- Coût d'une réparation = pièces + main d'œuvre (recalculé côté serveur) ; les débits de
+  carte carburant sont remboursés en cas de modification à la baisse ou de suppression.
+- Stock : la quantité ne change que par un mouvement tracé (entrée, sortie, inventaire) ;
+  une sortie ne peut pas rendre le stock négatif (ligne verrouillée pendant l'opération).
+  Une pièce de réparation rattachée à un article sort du stock automatiquement, et y revient
+  si la réparation est modifiée, annulée ou supprimée.
+- Budget véhicule (année civile) = carburant réel (hors prévisions) + péages/autres frais des
+  voyages clôturés + part des réparations imputée au budget véhicule.
 
-### Identifiants Super Admin
-- **Email** : `admin@truckmanager.com`
-- **Mot de passe** : `admin123`
+## API utiles
 
-### Identifiants Supabase
-- **Projet ID** : `noojdhgabseaannyeenl`
-- **Mot de passe DB** : `Camion_Manager_123`
-- **Clé API Anon** : `sb_publishable_WdvPRG_s8N_AQVW4MboM5A_QtY1Ehw2`
+- `GET /api/dashboard` : indicateurs du tableau de bord (forme documentée en tête de
+  `src/app/api/dashboard/route.ts`).
+- `GET /api/alertes`, `GET /api/rapports` (+ `/pdf`, `/excel`, paramètres `annee`, `mois`, `du`, `au`, `camionIds`, `types`).
 
-### Configuration NextAuth
-- **NEXTAUTH_SECRET** : `app_mounir_camion`
-- **NEXTAUTH_URL** : `https://camion-tau.vercel.app`
+## Stockage des fichiers (Supabase)
 
----
+Buckets `documents` et `receipts` : **à passer en privé** (Storage → bucket → « Public » désactivé)
+et sans policy d'écriture pour le rôle `anon`. L'API téléverse avec la clé service et renvoie
+des URL signées valables 1 h. Les fichiers sont validés (type réel, 8 Mo max, nom aléatoire).
 
-## Déploiement Supabase + Vercel
+## Déploiement (Vercel + Supabase)
 
-### Base de données Supabase (PostgreSQL)
+1. Créer le projet Supabase, les buckets privés `documents` et `receipts`.
+2. Renseigner les variables d'environnement dans Vercel (Production / Preview séparées).
+3. Le script `vercel-build` exécute `prisma generate && prisma migrate deploy && next build`.
+4. Initialiser l'administrateur (seed) puis remettre `ALLOW_ADMIN_SEED=false`.
 
-1. Va sur [supabase.com](https://supabase.com) → **New project**
-2. Copie le mot de passe ci-dessous quand Supabase le demande
+## Sécurité
 
-```
-Supabase DB Password : Camion_Manager_123///
-```
-
-3. Une fois le projet créé, va dans **Project Settings → Database → Connection string → URI**
-4. Copie l'URI et remplace `[YOUR-PASSWORD]` par `Camion_Manager_123///`
-5. Ajoute `?pgbouncer=true&connection_limit=1` à la fin pour Supabase
-
-### Variables d'environnement Vercel
-
-| Variable | Valeur |
-|----------|--------|
-| `DATABASE_URL` | `postgresql://postgres:Camion_Manager_123///@db.xxx.supabase.co:5432/postgres?pgbouncer=true&connection_limit=1` |
-| `NEXTAUTH_SECRET` | `openssl rand -base64 32` (génère une chaîne) |
-| `NEXTAUTH_URL` | `https://ton-projet.vercel.app` |
-
-### Build
-
-Le `package.json` doit contenir :
-
-```json
-"scripts": {
-  "postinstall": "prisma generate",
-  "vercel-build": "prisma generate && prisma db push && next build"
-}
-``` 
+- Aucun secret dans le dépôt : utiliser `.env` (ignoré par git) et les variables Vercel.
+- Les identifiants publiés dans d'anciennes versions de ce README (mot de passe admin,
+  mot de passe base de données, `NEXTAUTH_SECRET`, clé Supabase) sont compromis et doivent
+  être **changés**, l'historique git les contenant toujours.

@@ -73,6 +73,7 @@ model Camion {
   carburants             Carburant[]
   reparations            Reparation[]
   maintenancesPlanifiees MaintenancePlanifiee[]
+  mouvementsStock        MouvementStock[]
   voyages                Voyage[]
 
   @@map("camions")
@@ -219,6 +220,7 @@ model Reparation {
   statut           String    @default("terminee")
 
   piecesChangees PieceChangee[]
+  mouvementsStock MouvementStock[]
 
   @@index([camionId])
   @@map("reparations")
@@ -232,8 +234,12 @@ model PieceChangee {
   quantite       Int
   prixUnitaire   Float      @map("prix_unitaire")
   sourcePaiement String?    @map("source_paiement")
+  /// Article du stock dont la pièce a été prélevée (null = achat direct).
+  articleId      Int?       @map("article_id")
+  article        ArticleStock? @relation(fields: [articleId], references: [id], onDelete: SetNull)
 
   @@index([reparationId])
+  @@index([articleId])
   @@map("pieces_changees")
 }
 
@@ -298,4 +304,58 @@ model Document {
   @@index([statut])
   @@index([dateExpiration])
   @@map("documents")
+}
+
+/// Pièce détachée, consommable ou lubrifiant tenu en stock.
+/// La valorisation suit le coût moyen pondéré (CMP), recalculé à chaque entrée.
+model ArticleStock {
+  id              Int      @id @default(autoincrement())
+  reference       String   @unique
+  designation     String
+  categorie       String   @default("autre") // filtration | lubrifiant | pneumatique | freinage | electricite | moteur | transmission | carrosserie | autre
+  unite           String   @default("piece") // piece | litre | kg | jeu | metre
+  quantite        Float    @default(0)
+  seuilAlerte     Float    @default(0) @map("seuil_alerte")
+  coutMoyen       Float    @default(0) @map("cout_moyen")
+  emplacement     String?
+  fournisseur     String?
+  notes           String?  @db.Text
+  actif           Boolean  @default(true)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  mouvements      MouvementStock[]
+  piecesChangees  PieceChangee[]
+
+  @@index([categorie])
+  @@index([actif])
+  @@map("articles_stock")
+}
+
+/// Entrée, sortie ou correction d'inventaire. Le stock n'est modifié que par ces mouvements.
+model MouvementStock {
+  id            Int          @id @default(autoincrement())
+  articleId     Int          @map("article_id")
+  article       ArticleStock @relation(fields: [articleId], references: [id], onDelete: Cascade)
+  type          String       // ENTREE | SORTIE | INVENTAIRE
+  /// Quantité signée appliquée au stock (+ entrée, - sortie, +/- inventaire).
+  quantite      Float
+  prixUnitaire  Float        @default(0) @map("prix_unitaire")
+  stockApres    Float        @map("stock_apres")
+  date          DateTime     @default(now())
+  camionId      Int?         @map("camion_id")
+  camion        Camion?      @relation(fields: [camionId], references: [id], onDelete: SetNull)
+  reparationId  Int?         @map("reparation_id")
+  reparation    Reparation?  @relation(fields: [reparationId], references: [id], onDelete: SetNull)
+  fournisseur   String?
+  pieceJustificative String? @map("piece_justificative") // n° bon de livraison / facture / bon de sortie
+  commentaire   String?      @db.Text
+  utilisateurId Int?         @map("utilisateur_id")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  @@index([articleId])
+  @@index([camionId])
+  @@index([reparationId])
+  @@index([date])
+  @@map("mouvements_stock")
 }

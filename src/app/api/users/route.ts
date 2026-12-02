@@ -1,23 +1,30 @@
 import { NextRequest, NextResponse } from "next/server";
-import { prisma } from "@/lib/prisma";
+import type { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { isAdmin, hasRole, ROLES } from "@/lib/rbac";
+import { handleApiError, queryFilter, readJsonObject, requireAdmin } from "@/lib/api";
+import {
+  BCRYPT_ROUNDS,
+  PUBLIC_USER_FIELDS,
+  lireEmail,
+  lireMotDePasse,
+  lireNom,
+  lireRole,
+} from "@/lib/user-input";
 
-const VALID_ROLES = new Set(ROLES.ALL);
+export const dynamic = "force-dynamic";
 
-// GET all users (réservé admin et gestionnaire)
+// GET /api/users - liste des comptes (administrateur uniquement)
 export async function GET(request: NextRequest) {
   try {
-    const allowed = await hasRole(["admin", "gestionnaire"]);
-    if (!allowed.ok) {
-      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
-    }
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
 
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get("search");
+    const search = queryFilter(searchParams.get("search"));
 
-    const where: any = {};
+    const where: Prisma.UserWhereInput = {};
     if (search) {
       where.OR = [
         { name: { contains: search, mode: "insensitive" } },
@@ -28,70 +35,54 @@ export async function GET(request: NextRequest) {
     const users = await prisma.user.findMany({
       where,
       orderBy: { createdAt: "desc" },
-      select: { id: true, name: true, email: true, role: true, createdAt: true },
+      select: PUBLIC_USER_FIELDS,
     });
 
     return NextResponse.json(users);
   } catch (error) {
-    console.error("Erreur GET /api/users:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des utilisateurs" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/users", "Erreur lors de la récupération des utilisateurs");
   }
 }
 
-// POST new user (réservé admin)
+// POST /api/users - création d'un compte (administrateur uniquement)
 export async function POST(request: NextRequest) {
   try {
-    const admin = await isAdmin();
-    if (!admin) {
-      return NextResponse.json(
-        { error: "Non autorisé : seuls les administrateurs peuvent gérer les comptes" },
-        { status: 403 }
-      );
-    }
+    const auth = await requireAdmin();
+    if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json();
-    const { name, email, password, role } = body;
+    const body = await readJsonObject(request);
 
-    if (!name || !email || !password) {
+    if (!body.name || !body.email || !body.password) {
       return NextResponse.json(
         { error: "Nom, email et mot de passe sont obligatoires" },
         { status: 400 }
       );
     }
 
-    const normalizedRole = VALID_ROLES.has(role) ? role : "gestionnaire";
+    const name = lireNom(body.name);
+    const email = lireEmail(body.email);
+    const password = lireMotDePasse(body.password);
+    // Rôle par défaut le moins privilégié (lecture seule) ; valeur inconnue → 400.
+    const role = lireRole(body.role, "utilisateur");
 
-    // Check if user already exists
-    const existingUser = await prisma.user.findUnique({ where: { email } });
+    const existingUser = await prisma.user.findFirst({
+      where: { email: { equals: email, mode: "insensitive" } },
+      select: { id: true },
+    });
     if (existingUser) {
-      return NextResponse.json(
-        { error: "Cet email est déjà utilisé" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Cet email est déjà utilisé" }, { status: 409 });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(password, BCRYPT_ROUNDS);
     const user = await prisma.user.create({
-      data: {
-        name,
-        email,
-        password: hashedPassword,
-        role: normalizedRole,
-      },
-      select: { id: true, name: true, email: true, role: true, createdAt: true },
+      data: { name, email, password: hashedPassword, role },
+      select: PUBLIC_USER_FIELDS,
     });
 
-    await logHistory("create", "user", user.id, `Création de l'utilisateur ${name} (${normalizedRole})`);
+    await logHistory("create", "user", user.id, `Création de l'utilisateur ${name} (${role})`, auth.userId);
 
-    return NextResponse.json(user);
+    return NextResponse.json(user, { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/users:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création de l'utilisateur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/users", "Erreur lors de la création de l'utilisateur");
   }
 }

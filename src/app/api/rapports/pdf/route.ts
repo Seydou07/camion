@@ -1,13 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import fs from "fs";
-import path from "path";
+import { handleApiError, requireAuth } from "@/lib/api";
+import { calculerRapport, lireParametresRapport } from "@/lib/rapports";
+import { BRAND_LABEL, BRAND_NAME, BRAND_PRIMARY_RGB, dessinerLogo } from "@/lib/brand-pdf";
+
+export const dynamic = "force-dynamic";
 
 const MOIS_LABELS_LONGS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"];
 
 const ARDOISE: [number, number, number] = [15, 23, 42];
-const BLEU: [number, number, number] = [14, 116, 189];
+// Couleur principale de la marque (teal foncé #0F766E)
+const BLEU: [number, number, number] = BRAND_PRIMARY_RGB;
 const GRIS_TEXTE: [number, number, number] = [51, 65, 85];
 const GRIS_FAIBLE: [number, number, number] = [100, 116, 139];
 const SLATE_900: [number, number, number] = [30, 41, 59];
@@ -58,22 +62,6 @@ interface FrequenceMaintenance {
 
 type DocWithTable = jsPDF & { lastAutoTable: { finalY: number } };
 
-// Chargement du logo en cache (une seule lecture par process).
-let logoDataUrl: string | null = null;
-try {
-  const candidates = ["logo-small.png", "logo.png"];
-  for (const file of candidates) {
-    const logoPath = path.join(process.cwd(), "public", file);
-    if (fs.existsSync(logoPath)) {
-      const b64 = fs.readFileSync(logoPath).toString("base64");
-      logoDataUrl = `data:image/png;base64,${b64}`;
-      break;
-    }
-  }
-} catch {
-  // logo indisponible : on continue sans
-}
-
 /** En-tête institutionnel répété sur chaque page (logo + titre + référence) */
 function dessinerEntete(
   doc: jsPDF,
@@ -83,17 +71,8 @@ function dessinerEntete(
   reference: string,
   periodeLongue: string
 ) {
-  if (logoDataUrl) {
-    try {
-      const largeurLogo = 20;
-      const hLogo = Math.round((largeurLogo * 2) / 3);
-      doc.addImage(logoDataUrl, "PNG", 14, hauteur / 2 - hLogo / 2 - 2, largeurLogo, hLogo);
-    } catch {
-      // logo non lisible : on ignore
-    }
-  }
-
-  const textX = logoDataUrl ? 38 : 14;
+  const largeurLogo = dessinerLogo(doc, 14, hauteur / 2 - 2, 20, 14);
+  const textX = largeurLogo > 0 ? 14 + largeurLogo + 4 : 14;
   doc.setTextColor(...ARDOISE);
   doc.setFont("helvetica", "bold");
   doc.setFontSize(12.5);
@@ -105,7 +84,7 @@ function dessinerEntete(
   doc.text(`${reference}  —  ${periodeLongue}`, textX, hauteur / 2 + 2.5);
 
   doc.setFontSize(7);
-  doc.text("FleetGuardian — Direction Exploitation", pageW - 14, hauteur / 2 - 4, { align: "right" });
+  doc.text(`${BRAND_LABEL} — Direction Exploitation`, pageW - 14, hauteur / 2 - 4, { align: "right" });
 
   doc.setDrawColor(...BORD);
   doc.setLineWidth(0.4);
@@ -235,34 +214,27 @@ type PdfData = {
 
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const mois = searchParams.get("mois");
-    const annee = searchParams.get("annee") || String(new Date().getFullYear());
-    const camionIds = searchParams.get("camionIds") || "";
-    const typesRaw = searchParams.get("types");
-    const types = typesRaw ? typesRaw.split(",") : ["carburant", "maintenance"];
-    const showCarburant = types.includes("carburant");
-    const showMaintenance = types.includes("maintenance");
+    // Calcul direct (plus d'appel HTTP interne vers /api/rapports : il échouait sans
+    // cookie de session et l'origine, issue de l'en-tête Host, était falsifiable).
+    const params = lireParametresRapport(searchParams);
+    const mois = params.mois ? String(params.mois) : null;
+    const annee = String(params.annee);
+    const camionIds = params.camionIds.join(",");
+    const showCarburant = params.types.includes("carburant");
+    const showMaintenance = params.types.includes("maintenance");
+    const data = (await calculerRapport(params)) as unknown as PdfData;
 
-    const query = new URLSearchParams();
-    if (mois) query.append("mois", mois);
-    query.append("annee", annee);
-    if (camionIds) query.append("camionIds", camionIds);
-    if (typesRaw) query.append("types", typesRaw);
-
-    const baseUrl = request.nextUrl.origin;
-    const rapportRes = await fetch(`${baseUrl}/api/rapports?${query.toString()}`);
-    const data: PdfData = await rapportRes.json();
-
-    if (data.error) {
-      return NextResponse.json({ error: String(data.error) }, { status: 500 });
-    }
-
-    const periodeLongue = mois
+    const periodeLongue = params.du || params.au
+      ? `Du ${params.du ? params.du.toLocaleDateString("fr-FR") : "début"} au ${params.au ? params.au.toLocaleDateString("fr-FR") : "ce jour"}`
+      : mois
       ? `${MOIS_LABELS_LONGS[parseInt(mois) - 1]} ${annee}`
       : `Année ${annee}`;
     const nomPeriode = mois ? `${annee}-${String(mois).padStart(2, "0")}` : annee;
-    const reference = `REF. FG-${annee}${mois ? String(mois).padStart(2, "0") : "00"}-${String(Date.now()).slice(-5)}`;
+    const reference = `REF. ${BRAND_NAME}-${annee}${mois ? String(mois).padStart(2, "0") : "00"}-${String(Date.now()).slice(-5)}`;
 
     const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
     const pageW = 210;
@@ -544,11 +516,11 @@ export async function GET(request: NextRequest) {
     return new NextResponse(pdfBuffer, {
       headers: {
         "Content-Type": "application/pdf",
+        "Cache-Control": "private, no-store",
         "Content-Disposition": `attachment; filename="Rapport_Flotte_${nomPeriode}.pdf"`,
       },
     });
   } catch (error) {
-    console.error("Erreur GET /api/rapports/pdf:", error);
-    return NextResponse.json({ error: "Erreur lors de la génération du PDF" }, { status: 500 });
+    return handleApiError(error, "GET /api/rapports/pdf", "Erreur lors de la génération du PDF");
   }
 }

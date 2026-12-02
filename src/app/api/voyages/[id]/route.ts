@@ -1,20 +1,49 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
-import { validateBudgetCamion, recalculerBudgetCamion } from "@/lib/budget-server";
-import { canWrite } from "@/lib/rbac";
+import type { Prisma } from "@prisma/client";
+import {
+  avancerKilometrage,
+  recalculerBudgetCamion,
+  recalculerTotauxCarburant,
+  validateBudgetCamion,
+} from "@/lib/budget-server";
+import {
+  ApiError,
+  handleApiError,
+  idList,
+  optDate,
+  optId,
+  optInt,
+  optNumber,
+  optString,
+  parseId,
+  readJsonObject,
+  reqDate,
+  reqInt,
+  reqString,
+  requireAuth,
+  requireWrite,
+  safeFileUrl,
+} from "@/lib/api";
+import { lirePieces } from "@/lib/reparation-input";
+import { TYPES_MOUVEMENTS_REELS, syntheseCarburantVoyage } from "@/lib/budget";
+import { formatMontant } from "@/lib/format";
+import { verifierDisponibilite } from "@/lib/voyage-rules";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const { id: idParam } = await params;
-    const id = parseInt(idParam);
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
 
-    if (isNaN(id)) {
-      return NextResponse.json({ error: "ID invalide" }, { status: 400 });
-    }
+    const { id: idParam } = await params;
+    const id = parseId(idParam);
 
     const voyage = await prisma.voyage.findUnique({
       where: { id },
@@ -28,6 +57,7 @@ export async function GET(
             budgetConsomme: true,
             budgetRestant: true,
             dotationAnnuelle: true,
+            kilometrageActuel: true,
           },
         },
         chauffeur: {
@@ -57,241 +87,311 @@ export async function GET(
       return NextResponse.json({ error: "Voyage introuvable" }, { status: 404 });
     }
 
-    return NextResponse.json(voyage);
+    // Réparation « panne en route » liée : référence = n° de voyage (clôtures récentes),
+    // sinon réparation du camion datée de la fin du voyage et créée à la clôture (historique).
+    const reparationPanne = voyage.panneEnRoute
+      ? await prisma.reparation.findFirst({
+          where: {
+            camionId: voyage.camionId,
+            OR: [
+              { reference: voyage.numeroVoyage },
+              ...(voyage.dateFin ? [{ date: voyage.dateFin, mainOeuvreSource: "budget_vehicule", reference: null }] : []),
+            ],
+          },
+          include: { piecesChangees: true },
+          orderBy: { id: "desc" },
+        })
+      : null;
+
+    return NextResponse.json(await signerUrlsStockage({ ...voyage, reparationPanne }));
   } catch (error) {
-    console.error("Erreur GET /api/voyages/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération du voyage" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/voyages/[id]", "Erreur lors de la récupération du voyage");
   }
 }
 
-export async function PUT(
-  request: NextRequest,
-  { params }: { params: Promise<{ id: string }> }
-) {
-  try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+type FichierJoint = {
+  url: string;
+  nomFichier: string | null;
+  mimeType: string | null;
+  tailleOctets: number | null;
+  montant: number | null;
+};
+
+function lireFichiers(value: unknown, label: string): FichierJoint[] {
+  if (!Array.isArray(value)) return [];
+  if (value.length > 20) throw new ApiError(`${label} : 20 fichiers maximum`);
+  return value.map((raw) => {
+    const r = (raw ?? {}) as Record<string, unknown>;
+    return {
+      url: safeFileUrl(r.url, label),
+      nomFichier: optString(r.nomFichier, 200),
+      mimeType: optString(r.mimeType, 100),
+      tailleOctets: optInt(r.tailleOctets, `${label} : taille`, { min: 0 }),
+      montant: optNumber(r.montant, `${label} : montant`, { min: 0 }),
+    };
+  });
+}
+
+/** Clôture d'un voyage : tout est fait dans UNE transaction (tout ou rien). */
+async function cloturerVoyage(id: number, body: Record<string, unknown>, userId: number) {
+  if (!body.kilometrageArrivee || !body.dateFin) {
+    throw new ApiError("Le kilométrage d'arrivée et la date de fin sont requis.");
+  }
+
+  const kmArrivee = reqInt(body.kilometrageArrivee, "Kilométrage d'arrivée", { min: 0 });
+  const dateFinVoyage = reqDate(body.dateFin, "Date de fin");
+  const coutCarburant = optNumber(body.coutCarburant, "Coût carburant", { min: 0 }) ?? 0;
+  const coutPeages = optNumber(body.coutPeages, "Coût péages", { min: 0 }) ?? 0;
+  const autresCouts = optNumber(body.autresCouts, "Autres coûts", { min: 0 }) ?? 0;
+  const recusCarburantBruts = lireFichiers(body.recusCarburant, "Reçu carburant");
+  // Reçus sans montant : le reste du coût carburant est réparti entre eux (au lieu de 0).
+  const sansMontant = recusCarburantBruts.filter((r) => r.montant === null).length;
+  const dejaSaisi = recusCarburantBruts.reduce((s, r) => s + (r.montant ?? 0), 0);
+  const partDefaut =
+    sansMontant > 0 ? Math.max(0, Math.round((coutCarburant - dejaSaisi) / sansMontant)) : 0;
+  const recusCarburant = recusCarburantBruts.map((r) => ({
+    ...r,
+    montant: r.montant ?? partDefaut,
+  }));
+  const recusPeage = lireFichiers(body.recusPeage, "Reçu péage");
+
+  // Panne en route → réparation imputée au budget véhicule
+  const panneRaw =
+    body.panne &&
+    typeof body.panne === "object" &&
+    (body.panne as Record<string, unknown>).description
+      ? (body.panne as Record<string, unknown>)
+      : null;
+  const panne = panneRaw
+    ? {
+        description: reqString(panneRaw.description, "Description de la panne", 5000),
+        garage: optString(panneRaw.garage, 200) || "Panne en route",
+        mainOeuvreCout:
+          optNumber(panneRaw.mainOeuvreCout, "Main d'œuvre (panne)", { min: 0 }) ?? 0,
+        pieces: lirePieces(
+          Array.isArray(panneRaw.pieces)
+            ? (panneRaw.pieces as Record<string, unknown>[]).map((p) => ({
+                ...p,
+                quantite: p?.quantite === undefined || p?.quantite === "" ? 1 : p.quantite,
+                prixUnitaire:
+                  p?.prixUnitaire === undefined || p?.prixUnitaire === "" ? 0 : p.prixUnitaire,
+                sourcePaiement: "budget_vehicule",
+              }))
+            : []
+        ),
+      }
+    : null;
+  const panneTotal = panne
+    ? panne.mainOeuvreCout + panne.pieces.reduce((s, p) => s + p.quantite * p.prixUnitaire, 0)
+    : 0;
+
+  return prisma.$transaction(async (tx) => {
+    const voyageExistant = await tx.voyage.findUnique({
+      where: { id },
+      include: { carburant: { select: { id: true } } },
+    });
+    if (!voyageExistant) throw new ApiError("Voyage introuvable", 404);
+
+    // Correctif : une double clôture créait une seconde DEPENSE et doublait les coûts.
+    if (voyageExistant.statut !== "EN_COURS") {
+      throw new ApiError("Ce voyage est déjà clôturé.", 409);
+    }
+    if (kmArrivee <= voyageExistant.kilometrageDepart) {
+      throw new ApiError(
+        `Le kilométrage d'arrivée doit être supérieur au départ (${voyageExistant.kilometrageDepart} km).`
+      );
+    }
+    if (dateFinVoyage.getTime() < voyageExistant.dateDebut.getTime()) {
+      throw new ApiError("La date de fin ne peut pas précéder la date de début du voyage.");
     }
 
-    const { id: idParam } = await params;
-    const id = parseInt(idParam);
-    const body = await request.json();
+    // Contrôle budgétaire sur l'ensemble des coûts réels imputés au véhicule
+    // (carburant + péages + autres frais + panne).
+    const totalImpute = coutCarburant + coutPeages + autresCouts + panneTotal;
+    if (totalImpute > 0) {
+      const bc = await validateBudgetCamion(voyageExistant.camionId, totalImpute, tx);
+      if (!bc.ok) throw new ApiError(bc.error);
+    }
 
-    if (body.action === "terminer") {
-      if (!body.kilometrageArrivee || !body.dateFin) {
-        return NextResponse.json(
-          { error: "Le kilométrage d'arrivée et la date de fin sont requis." },
-          { status: 400 }
-        );
-      }
+    // Prix du litre selon le type de carburant du voyage (paramètres globaux)
+    const estSuper =
+      !!voyageExistant.typeCarburant && /super|91/i.test(voyageExistant.typeCarburant);
+    const prixParams = await tx.parametreGlobal.findMany({
+      where: { cle: { in: ["prix_litre_diesel", "prix_litre_super91"] } },
+    });
+    const prixMap = new Map(prixParams.map((p) => [p.cle, p.valeur]));
+    const prixLitreParam =
+      Number(prixMap.get(estSuper ? "prix_litre_super91" : "prix_litre_diesel")) || null;
 
-      const kmArrivee = parseInt(body.kilometrageArrivee);
-      const voyageExistant = await prisma.voyage.findUnique({
-        where: { id },
-        include: { carburant: true },
-      });
+    // Mouvements déjà saisis pendant le voyage (tickets, compléments, ajustements).
+    const mouvementsAvant = voyageExistant.carburant
+      ? await tx.mouvementCarburant.findMany({
+          where: { carburantId: voyageExistant.carburant.id },
+          select: { id: true, typeOperation: true, montant: true, dateOperation: true },
+          orderBy: { dateOperation: "desc" },
+        })
+      : [];
+    const avant = syntheseCarburantVoyage(voyageExistant.montantPrevisionCarburant, mouvementsAvant);
+    // Carburant réel du voyage = tickets déjà saisis + montant déclaré à la clôture.
+    const carburantTotal = avant.coutCarburantReel + coutCarburant;
 
-      if (!voyageExistant) {
-        return NextResponse.json({ error: "Voyage introuvable" }, { status: 404 });
-      }
+    const litresConsommes =
+      carburantTotal > 0 && prixLitreParam
+        ? Math.round((carburantTotal / prixLitreParam) * 100) / 100
+        : null;
 
-      if (kmArrivee <= voyageExistant.kilometrageDepart) {
-        return NextResponse.json(
-          { error: `Le kilométrage d'arrivée doit être supérieur au départ (${voyageExistant.kilometrageDepart} km).` },
-          { status: 400 }
-        );
-      }
+    await tx.voyage.update({
+      where: { id },
+      data: {
+        statut: "CLOTURE",
+        kilometrageArrivee: kmArrivee,
+        dateFin: dateFinVoyage,
+        observations:
+          body.observations !== undefined
+            ? optString(body.observations, 5000)
+            : voyageExistant.observations,
+        coutCarburantReel: carburantTotal > 0 ? carburantTotal : null,
+        coutPeages,
+        autresCouts,
+        panneEnRoute: !!panne,
+        notesRetour: optString(body.notesRetour, 5000),
+        litresConsommes,
+      },
+    });
 
-      const coutCarburant = parseFloat(body.coutCarburant) || 0;
-      const coutPeages   = parseFloat(body.coutPeages)   || 0;
-      const autresCouts  = parseFloat(body.autresCouts)  || 0;
-
-      // Prix du litre selon le type de carburant du voyage (paramètres globaux)
-      const estSuper = !!voyageExistant.typeCarburant && /super|91/i.test(voyageExistant.typeCarburant);
-      const prixParams = await prisma.parametreGlobal.findMany({
-        where: { cle: { in: ["prix_litre_diesel", "prix_litre_super91"] } },
-      });
-      const prixMap = new Map(prixParams.map((p) => [p.cle, p.valeur]));
-      const prixLitreParam =
-        Number(prixMap.get(estSuper ? "prix_litre_super91" : "prix_litre_diesel")) || null;
-
-      const litresConsommes =
-        coutCarburant > 0 && prixLitreParam
-          ? Math.round((coutCarburant / prixLitreParam) * 100) / 100
-          : null;
-
-      // Panne en route → réparation imputée au budget véhicule
-      const panne = body.panne && body.panne.description ? body.panne : null;
-      const panneTotal = panne
-        ? (parseFloat(panne.mainOeuvreCout) || 0) +
-          (panne.pieces || []).reduce(
-            (s: number, p: { quantite?: string | number; prixUnitaire?: string | number }) =>
-              s + (parseFloat(String(p.quantite || 0)) || 0) * (parseFloat(String(p.prixUnitaire || 0)) || 0),
-            0
-          )
-        : 0;
-
-      if (panneTotal > 0) {
-        const bc = await validateBudgetCamion(voyageExistant.camionId, panneTotal);
-        if (!bc.ok) {
-          return NextResponse.json({ error: bc.error }, { status: 400 });
-        }
-      }
-
-      const dateFinVoyage = new Date(body.dateFin);
-
-      // Transaction : tout ou rien
-      await prisma.$transaction(async (tx) => {
-        await tx.voyage.update({
-          where: { id },
+    // Dossier carburant → mouvement réel DEPENSE + reçus ; totaux recalculés depuis
+    // les mouvements (les tickets saisis pendant le voyage ne sont plus écrasés).
+    if (voyageExistant.carburant) {
+      const carburantId = voyageExistant.carburant.id;
+      if (coutCarburant > 0) {
+        await tx.mouvementCarburant.create({
           data: {
-            statut: "CLOTURE",
-            kilometrageArrivee: kmArrivee,
-            dateFin: dateFinVoyage,
-            observations: body.observations || null,
-            coutCarburantReel: coutCarburant > 0 ? coutCarburant : null,
-            coutPeages,
-            autresCouts,
-            panneEnRoute: !!panne,
-            notesRetour: body.notesRetour || null,
-            litresConsommes,
+            carburantId,
+            dateOperation: dateFinVoyage,
+            typeOperation: "DEPENSE",
+            montant: coutCarburant,
+            litres:
+              prixLitreParam ? Math.round((coutCarburant / prixLitreParam) * 100) / 100 : null,
+            prixLitre: prixLitreParam,
+            kilometrage: kmArrivee,
+            commentaire: `Consommation réelle du voyage ${voyageExistant.numeroVoyage}`,
+            utilisateurId: userId,
+            recus:
+              recusCarburant.length > 0
+                ? {
+                    create: recusCarburant.map((r) => ({
+                      cheminImage: r.url,
+                      nomFichier: r.nomFichier,
+                      mimeType: r.mimeType,
+                      tailleOctets: r.tailleOctets,
+                      montantRecu: r.montant,
+                      commentaire: "Reçu carburant scanné (clôture voyage)",
+                    })),
+                  }
+                : undefined,
           },
         });
-
-        // Dossier carburant → mouvement réel DEPENSE + reçus
-        if (voyageExistant.carburant) {
-          if (coutCarburant > 0) {
-            const mv = await tx.mouvementCarburant.create({
+      } else if (recusCarburant.length > 0) {
+        // Reçus joints sans montant déclaré à la clôture : ils justifient des tickets
+        // déjà saisis. Rattachement au dernier mouvement réel du dossier ; à défaut,
+        // création d'un AJUSTEMENT de 0 F (neutre pour les totaux) qui porte les reçus.
+        const dernierReel = mouvementsAvant.find((m) =>
+          TYPES_MOUVEMENTS_REELS.includes(m.typeOperation)
+        );
+        const mouvementId =
+          dernierReel?.id ??
+          (
+            await tx.mouvementCarburant.create({
               data: {
-                carburantId: voyageExistant.carburant.id,
+                carburantId,
                 dateOperation: dateFinVoyage,
-                typeOperation: "DEPENSE",
-                montant: coutCarburant,
-                litres: litresConsommes,
-                prixLitre: prixLitreParam,
+                typeOperation: "AJUSTEMENT",
+                montant: 0,
                 kilometrage: kmArrivee,
-                commentaire: `Consommation réelle du voyage ${voyageExistant.numeroVoyage}`,
+                commentaire: `Reçus joints à la clôture du voyage ${voyageExistant.numeroVoyage}`,
+                utilisateurId: userId,
               },
-            });
-
-            for (const r of Array.isArray(body.recusCarburant) ? body.recusCarburant : []) {
-              await tx.recuCarburant.create({
-                data: {
-                  mouvementId: mv.id,
-                  cheminImage: r.url,
-                  nomFichier: r.nomFichier || null,
-                  mimeType: r.mimeType || null,
-                  tailleOctets: r.tailleOctets ? parseInt(String(r.tailleOctets)) : null,
-                  montantRecu: r.montant ? parseFloat(r.montant) : 0,
-                  commentaire: "Reçu carburant scanné (clôture voyage)",
-                },
-              });
-            }
-          }
-
-          await tx.carburant.update({
-            where: { id: voyageExistant.carburant.id },
-            data: { totalDepenses: coutCarburant, statut: "CLOTURE" },
-          });
-        }
-
-        // Panne en route → réparation + pièces
-        if (panne) {
-          await tx.reparation.create({
-            data: {
-              camionId: voyageExistant.camionId,
-              date: dateFinVoyage,
-              type: "autre",
-              garage: panne.garage || "Panne en route",
-              description: panne.description,
-              cout: panneTotal,
-              kilometrage: kmArrivee,
-              mainOeuvreCout: parseFloat(panne.mainOeuvreCout) || 0,
-              mainOeuvreSource: "budget_vehicule",
-              statut: "terminee",
-              piecesChangees: {
-                create: (panne.pieces || [])
-                  .filter((p: { nom?: string }) => p.nom && p.nom.trim())
-                  .map((p: { nom: string; quantite?: string | number; prixUnitaire?: string | number }) => ({
-                    nom: p.nom.trim(),
-                    quantite: parseInt(String(p.quantite || 1)) || 1,
-                    prixUnitaire: parseFloat(String(p.prixUnitaire || 0)) || 0,
-                    sourcePaiement: "budget_vehicule",
-                  })),
-              },
-            },
-          });
-        }
-
-        // Reçus péage → documents liés au voyage
-        for (const rp of Array.isArray(body.recusPeage) ? body.recusPeage : []) {
-          await tx.document.create({
-            data: {
-              nom: rp.nomFichier || "Ticket péage",
-              type: "recu_peage",
-              categorie: "voyage",
-              entiteType: "VOYAGE",
-              entiteId: id,
-              cheminFichier: rp.url,
-              nomFichier: rp.nomFichier || null,
-              mimeType: rp.mimeType || null,
-              tailleOctets: rp.tailleOctets ? parseInt(String(rp.tailleOctets)) : null,
-            },
-          });
-        }
-      });
-
-      await prisma.camion.update({
-        where: { id: voyageExistant.camionId },
-        data: { kilometrageActuel: kmArrivee },
-      });
-
-      await prisma.maintenancePlanifiee.updateMany({
-        where: {
-          camionId: voyageExistant.camionId,
-          statut: "planifie",
-          kilometrageCible: { lte: kmArrivee },
-        },
-        data: { statut: "en_retard" },
-      });
-
-      await recalculerBudgetCamion(voyageExistant.camionId);
-
-      // Remettre le statut du camion → en_service si aucun autre voyage actif
-      const autresVoyagesActifs = await prisma.voyage.count({
-        where: {
-          camionId: voyageExistant.camionId,
-          statut: "EN_COURS",
-          id: { not: id },
-        },
-      });
-      if (autresVoyagesActifs === 0) {
-        await prisma.camion.update({
-          where: { id: voyageExistant.camionId },
-          data: { statut: "en_service" },
+            })
+          ).id;
+        await tx.recuCarburant.createMany({
+          data: recusCarburant.map((r) => ({
+            mouvementId,
+            cheminImage: r.url,
+            nomFichier: r.nomFichier,
+            mimeType: r.mimeType,
+            tailleOctets: r.tailleOctets,
+            montantRecu: r.montant,
+            commentaire: "Reçu carburant scanné (clôture voyage)",
+          })),
         });
       }
+      await tx.carburant.update({ where: { id: carburantId }, data: { statut: "CLOTURE" } });
+      await recalculerTotauxCarburant(carburantId, tx);
+    }
 
-      const distanceParcourue = kmArrivee - voyageExistant.kilometrageDepart;
-      const consommationMoyenne =
-        distanceParcourue > 0 && litresConsommes
-          ? Math.round((litresConsommes / distanceParcourue) * 1000) / 10
-          : null;
+    if (panne) {
+      await tx.reparation.create({
+        data: {
+          camionId: voyageExistant.camionId,
+          date: dateFinVoyage,
+          type: "autre",
+          garage: panne.garage,
+          description: panne.description,
+          cout: panneTotal,
+          kilometrage: kmArrivee,
+          mainOeuvreCout: panne.mainOeuvreCout,
+          mainOeuvreSource: "budget_vehicule",
+          statut: "terminee",
+          reference: voyageExistant.numeroVoyage,
+          piecesChangees: { create: panne.pieces },
+        },
+      });
+    }
 
-      const totalReel = coutCarburant + coutPeages + autresCouts + panneTotal;
+    // Reçus péage → documents liés au voyage
+    for (const rp of recusPeage) {
+      await tx.document.create({
+        data: {
+          nom: rp.nomFichier || "Ticket péage",
+          type: "recu_peage",
+          categorie: "voyage",
+          entiteType: "VOYAGE",
+          entiteId: id,
+          cheminFichier: rp.url,
+          nomFichier: rp.nomFichier,
+          mimeType: rp.mimeType,
+          tailleOctets: rp.tailleOctets,
+        },
+      });
+    }
 
-      await logHistory(
-        "update",
-        "voyage",
-        id,
-        `Clôture du voyage ${voyageExistant.numeroVoyage} : coût réel ${totalReel} F, ${litresConsommes ?? 0} L, ${distanceParcourue} km`
-      );
+    // Compteur : avance seulement (jamais de recul) + maintenances en retard.
+    await avancerKilometrage(voyageExistant.camionId, kmArrivee, tx);
+    await recalculerBudgetCamion(voyageExistant.camionId, tx);
 
-      return NextResponse.json({
+    // Camion → en_service si aucun autre voyage actif
+    const autresVoyagesActifs = await tx.voyage.count({
+      where: { camionId: voyageExistant.camionId, statut: "EN_COURS", id: { not: id } },
+    });
+    if (autresVoyagesActifs === 0) {
+      await tx.camion.updateMany({
+        where: { id: voyageExistant.camionId, statut: { in: ["en_attente", "en_mission"] } },
+        data: { statut: "en_service" },
+      });
+    }
+
+    const distanceParcourue = kmArrivee - voyageExistant.kilometrageDepart;
+    const consommationMoyenne =
+      distanceParcourue > 0 && litresConsommes
+        ? Math.round((litresConsommes / distanceParcourue) * 1000) / 10
+        : null;
+    const totalReel = carburantTotal + coutPeages + autresCouts + panneTotal;
+    const previsionCarburant = avant.previsionCarburant;
+    const ecartCarburant = previsionCarburant > 0 ? carburantTotal - previsionCarburant : null;
+
+    return {
+      numeroVoyage: voyageExistant.numeroVoyage,
+      response: {
         id,
         statut: "CLOTURE",
         kilometrageDepart: voyageExistant.kilometrageDepart,
@@ -300,44 +400,116 @@ export async function PUT(
         synthese: {
           litresConsommes,
           prixLitre: prixLitreParam,
-          coutCarburant,
+          // Carburant réel total du voyage (tickets + clôture) ; montant déclaré à part.
+          coutCarburant: carburantTotal,
+          coutCarburantCloture: coutCarburant,
           coutPeages,
           autresCouts,
           coutPanne: panneTotal,
           totalReel,
-          budgetPrevision: voyageExistant.montantPrevisionCarburant,
-          ecartBudget: voyageExistant.montantPrevisionCarburant > 0
-            ? totalReel - voyageExistant.montantPrevisionCarburant
-            : null,
+          budgetPrevision: previsionCarburant,
+          // Écart carburant uniquement (réel carburant − prévision carburant) ;
+          // péages, autres frais et panne sont renvoyés séparément.
+          ecartBudget: ecartCarburant,
+          ecartCarburant,
           consommationMoyenne,
         },
-      });
+      },
+    };
+  });
+}
+
+export async function PUT(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
+
+    const { id: idParam } = await params;
+    const id = parseId(idParam);
+    const body = await readJsonObject(request);
+
+    if (body.action === "terminer") {
+      const { numeroVoyage, response } = await cloturerVoyage(id, body, auth.userId);
+      const s = response.synthese;
+      await logHistory(
+        "update",
+        "voyage",
+        id,
+        `Clôture du voyage ${numeroVoyage} : coût réel ${formatMontant(s.totalReel)}, ${s.litresConsommes ?? 0} L, ${response.distanceParcourue} km`,
+        auth.userId
+      );
+      return NextResponse.json(response);
     }
 
-    const voyage = await prisma.voyage.update({
-      where: { id },
-      data: {
-        destination: body.destination,
-        kilometrageDepart: body.kilometrageDepart
-          ? parseInt(body.kilometrageDepart)
-          : undefined,
-        dateDebut: body.dateDebut ? new Date(body.dateDebut) : undefined,
-        chauffeurId: body.chauffeurId ? parseInt(body.chauffeurId) : undefined,
-        apprentis: Array.isArray(body.apprentiIds)
-          ? { set: body.apprentiIds.map((apId: string | number) => ({ id: parseInt(String(apId)) })) }
-          : undefined,
-      },
+    // Modification simple (liste blanche de champs)
+    const voyage = await prisma.$transaction(async (tx) => {
+      const existant = await tx.voyage.findUnique({
+        where: { id },
+        include: { apprentis: { select: { id: true } } },
+      });
+      if (!existant) throw new ApiError("Voyage introuvable", 404);
+
+      const data: Prisma.VoyageUncheckedUpdateInput = {};
+      if (body.destination !== undefined) {
+        data.destination = reqString(body.destination, "Destination", 200);
+      }
+      if (body.observations !== undefined) data.observations = optString(body.observations, 5000);
+      const dateDebut = optDate(body.dateDebut, "Date de début");
+      if (dateDebut) {
+        if (existant.dateFin && dateDebut > existant.dateFin) {
+          throw new ApiError("La date de début ne peut pas être postérieure à la date de fin.");
+        }
+        data.dateDebut = dateDebut;
+      }
+      const kmDepart = optInt(body.kilometrageDepart, "Kilométrage de départ", { min: 0 });
+      if (kmDepart !== null) {
+        if (existant.kilometrageArrivee !== null && kmDepart >= existant.kilometrageArrivee) {
+          throw new ApiError(
+            `Le kilométrage de départ doit rester inférieur à l'arrivée (${existant.kilometrageArrivee} km).`
+          );
+        }
+        data.kilometrageDepart = kmDepart;
+      }
+
+      const nouveauChauffeur =
+        body.chauffeurId !== undefined && body.chauffeurId !== ""
+          ? optId(body.chauffeurId, "Chauffeur")
+          : undefined;
+      const nouveauxApprentis = Array.isArray(body.apprentiIds)
+        ? idList(body.apprentiIds, "Apprentis", 10)
+        : undefined;
+
+      if (nouveauChauffeur !== undefined || nouveauxApprentis !== undefined) {
+        const chauffeurId = nouveauChauffeur !== undefined ? nouveauChauffeur : existant.chauffeurId;
+        const apprentiIds = nouveauxApprentis ?? existant.apprentis.map((a) => a.id);
+        if (existant.statut === "EN_COURS") {
+          await verifierDisponibilite(tx, { chauffeurId, apprentiIds, excludeVoyageId: id });
+        } else if (chauffeurId && apprentiIds.includes(chauffeurId)) {
+          throw new ApiError("Le chauffeur ne peut pas être aussi apprenti du même voyage");
+        }
+        if (nouveauChauffeur !== undefined) {
+          data.chauffeurId = nouveauChauffeur;
+          await tx.carburant.updateMany({
+            where: { voyageId: id },
+            data: { chauffeurId: nouveauChauffeur },
+          });
+        }
+        if (nouveauxApprentis !== undefined) {
+          data.apprentis = { set: nouveauxApprentis.map((apId) => ({ id: apId })) };
+        }
+      }
+
+      return tx.voyage.update({ where: { id }, data });
     });
 
-    await logHistory("update", "voyage", id, `Modification du voyage ${voyage.numeroVoyage}`);
+    await logHistory("update", "voyage", id, `Modification du voyage ${voyage.numeroVoyage}`, auth.userId);
 
-    return NextResponse.json(voyage);
+    return NextResponse.json(await signerUrlsStockage(voyage));
   } catch (error) {
-    console.error("Erreur PUT /api/voyages/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la mise à jour du voyage" },
-      { status: 500 }
-    );
+    return handleApiError(error, "PUT /api/voyages/[id]", "Erreur lors de la mise à jour du voyage");
   }
 }
 
@@ -346,29 +518,104 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id: idParam } = await params;
-    const voyage = await prisma.voyage.findUnique({
-      where: { id: parseInt(idParam) },
-      select: { camionId: true, numeroVoyage: true },
+    const id = parseId(idParam);
+
+    const voyage = await prisma.$transaction(async (tx) => {
+      const v = await tx.voyage.findUnique({
+        where: { id },
+        select: { camionId: true, numeroVoyage: true, statut: true },
+      });
+      if (!v) throw new ApiError("Voyage introuvable", 404);
+
+      // Un voyage clôturé porte des dépenses réelles (supprimées en cascade avec son
+      // dossier carburant) : suppression réservée à l'administrateur.
+      if (v.statut === "CLOTURE" && auth.role !== "admin") {
+        throw new ApiError(
+          "Seul un administrateur peut supprimer un voyage clôturé (ses dépenses seraient effacées).",
+          403
+        );
+      }
+
+      await tx.voyage.delete({ where: { id } });
+
+      // Libère le camion s'il n'a plus de voyage en cours
+      const actifs = await tx.voyage.count({
+        where: { camionId: v.camionId, statut: "EN_COURS" },
+      });
+      if (actifs === 0) {
+        await tx.camion.updateMany({
+          where: { id: v.camionId, statut: { in: ["en_attente", "en_mission"] } },
+          data: { statut: "en_service" },
+        });
+      }
+      await recalculerBudgetCamion(v.camionId, tx);
+      return v;
     });
-    await prisma.voyage.delete({
-      where: { id: parseInt(idParam) },
-    });
-    if (voyage) {
-      await recalculerBudgetCamion(voyage.camionId);
-      await logHistory("delete", "voyage", parseInt(idParam), `Suppression du voyage ${voyage.numeroVoyage}`);
-    }
+
+    await logHistory("delete", "voyage", id, `Suppression du voyage ${voyage.numeroVoyage}`, auth.userId);
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/voyages/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/voyages/[id]", "Erreur lors de la suppression");
+  }
+}
+
+// PATCH /api/voyages/[id] - { action: "annuler" } : voyage EN_COURS → ANNULE.
+// Libère le camion (en_service) sans toucher au kilométrage ; le dossier carburant est clôturé
+// (les dépenses déjà saisies restent comptabilisées).
+export async function PATCH(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
+
+    const { id: idParam } = await params;
+    const id = parseId(idParam);
+    const body = await readJsonObject(request);
+    if (body.action !== "annuler") {
+      return NextResponse.json({ error: "Action non prise en charge (attendu : annuler)" }, { status: 400 });
+    }
+    const motif = optString(body.motif, 1000);
+
+    const voyage = await prisma.$transaction(async (tx) => {
+      const v = await tx.voyage.findUnique({
+        where: { id },
+        select: { id: true, statut: true, camionId: true, numeroVoyage: true, observations: true },
+      });
+      if (!v) throw new ApiError("Voyage introuvable", 404);
+      if (v.statut !== "EN_COURS") {
+        throw new ApiError("Seul un voyage en cours peut être annulé.", 409);
+      }
+      const updated = await tx.voyage.update({
+        where: { id },
+        data: {
+          statut: "ANNULE",
+          dateFin: new Date(),
+          observations: motif
+            ? [v.observations, `Annulation : ${motif}`].filter(Boolean).join(" — ")
+            : v.observations,
+        },
+      });
+      await tx.carburant.updateMany({ where: { voyageId: id }, data: { statut: "CLOTURE" } });
+      const actifs = await tx.voyage.count({ where: { camionId: v.camionId, statut: "EN_COURS" } });
+      if (actifs === 0) {
+        await tx.camion.updateMany({
+          where: { id: v.camionId, statut: { in: ["en_attente", "en_mission"] } },
+          data: { statut: "en_service" },
+        });
+      }
+      await recalculerBudgetCamion(v.camionId, tx);
+      return updated;
+    });
+
+    await logHistory("update", "voyage", id, `Annulation du voyage ${voyage.numeroVoyage}`, auth.userId);
+    return NextResponse.json(voyage);
+  } catch (error) {
+    return handleApiError(error, "PATCH /api/voyages/[id]", "Erreur lors de l'annulation du voyage");
   }
 }

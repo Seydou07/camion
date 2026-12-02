@@ -1,51 +1,107 @@
-import { NextResponse } from 'next/server';
-import bcrypt from 'bcryptjs';
-import { prisma } from '@/lib/prisma';
-import { isAdmin } from '@/lib/rbac';
+import { NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import { prisma } from "@/lib/prisma";
+import { getAuthContext } from "@/lib/api";
+import { brand } from "@/config/brand";
 
+export const dynamic = "force-dynamic";
+
+/** Comparaison en temps constant (empêche de deviner le secret caractère par caractère). */
+function secretValide(fourni: unknown, attendu: string): boolean {
+  if (typeof fourni !== "string" || fourni.length === 0) return false;
+  const a = createHash("sha256").update(fourni).digest();
+  const b = createHash("sha256").update(attendu).digest();
+  return timingSafeEqual(a, b);
+}
+
+/**
+ * POST /api/admin/seed — RÉINITIALISE TOUTE LA BASE puis charge le jeu de données initial.
+ *
+ * Garde-fous :
+ *  - désactivé si ADMIN_SEED_SECRET n'est pas défini (404) ;
+ *  - en production, désactivé sauf si ALLOW_ADMIN_SEED=true ;
+ *  - le secret (champ "secret" ou "password" du corps) est TOUJOURS exigé, comparé en temps constant ;
+ *  - si la base contient déjà des utilisateurs : session administrateur ET confirmation
+ *    { "confirmation": "REINITIALISER" } exigées en plus du secret ;
+ *  - le mot de passe admin n'est plus codé en dur : ADMIN_SEED_PASSWORD (≥ 12 caractères)
+ *    ou mot de passe aléatoire renvoyé UNE seule fois dans la réponse.
+ */
 export async function POST(request: Request) {
   try {
-    // Ce endpoint réinitialise TOUTE la base de données : réservé aux
-    // administrateurs déjà authentifiés ET protégé par un secret dédié
-    // (jamais codé en dur, jamais commité) pour l'amorçage initial.
     const seedSecret = process.env.ADMIN_SEED_SECRET;
-    if (!seedSecret) {
+    if (!seedSecret || seedSecret.length < 16) {
+      return NextResponse.json({ error: "Introuvable" }, { status: 404 });
+    }
+    if (process.env.NODE_ENV === "production" && process.env.ALLOW_ADMIN_SEED !== "true") {
+      return NextResponse.json({ error: "Introuvable" }, { status: 404 });
+    }
+
+    let body: Record<string, unknown> = {};
+    try {
+      body = (await request.json()) as Record<string, unknown>;
+    } catch {
+      body = {};
+    }
+
+    if (!secretValide(body.secret ?? body.password, seedSecret)) {
+      return NextResponse.json({ error: "Non autorisé" }, { status: 401 });
+    }
+
+    const nbUtilisateurs = await prisma.user.count();
+    if (nbUtilisateurs > 0) {
+      const auth = await getAuthContext();
+      if (!auth || auth.role !== "admin") {
+        return NextResponse.json(
+          { error: "Base déjà initialisée : session administrateur requise" },
+          { status: 403 }
+        );
+      }
+      if (body.confirmation !== "REINITIALISER") {
+        return NextResponse.json(
+          {
+            error:
+              'Cette opération efface TOUTES les données. Renvoyez { "confirmation": "REINITIALISER" } pour confirmer.',
+          },
+          { status: 400 }
+        );
+      }
+    }
+
+    const envPassword = process.env.ADMIN_SEED_PASSWORD;
+    if (envPassword && envPassword.length < 12) {
       return NextResponse.json(
-        { error: "Initialisation désactivée (ADMIN_SEED_SECRET non configuré)" },
-        { status: 404 }
+        { error: "ADMIN_SEED_PASSWORD doit contenir au moins 12 caractères" },
+        { status: 400 }
       );
     }
+    const adminPassword = envPassword || randomBytes(12).toString("base64url");
+    const adminEmail = (process.env.ADMIN_SEED_EMAIL || "admin@example.com").trim().toLowerCase();
 
-    const admin = await isAdmin();
-    const { password } = await request.json();
+    console.log("Réinitialisation de la base de données (seed)...");
 
-    if (!admin && password !== seedSecret) {
-      return NextResponse.json({ error: 'Non autorisé' }, { status: 401 });
-    }
-
-    console.log("Nettoyage complet de la base de données...");
-
-    await prisma.recuCarburant.deleteMany();
-    await prisma.mouvementCarburant.deleteMany();
-    await prisma.carburant.deleteMany();
-    await prisma.voyage.deleteMany();
-    await prisma.pieceChangee.deleteMany();
-    await prisma.reparation.deleteMany();
-    await prisma.maintenancePlanifiee.deleteMany();
-    await prisma.carteCarburant.deleteMany();
-    await prisma.camion.deleteMany();
-    await prisma.chauffeur.deleteMany();
-    await prisma.parametreGlobal.deleteMany();
-    await prisma.user.deleteMany();
-
-    console.log("Base de données nettoyée.");
+    await prisma.$transaction([
+      prisma.recuCarburant.deleteMany(),
+      prisma.mouvementCarburant.deleteMany(),
+      prisma.carburant.deleteMany(),
+      prisma.voyage.deleteMany(),
+      prisma.pieceChangee.deleteMany(),
+      prisma.reparation.deleteMany(),
+      prisma.maintenancePlanifiee.deleteMany(),
+      prisma.carteCarburant.deleteMany(),
+      prisma.camion.deleteMany(),
+      prisma.chauffeur.deleteMany(),
+      prisma.parametreGlobal.deleteMany(),
+      prisma.document.deleteMany(),
+      prisma.historyLog.deleteMany(),
+      prisma.user.deleteMany(),
+    ]);
 
     // 1. Admin user
-    const hashedPassword = await bcrypt.hash("admin123", 10);
+    const hashedPassword = await bcrypt.hash(adminPassword, 12);
     await prisma.user.create({
-      data: { email: "admin@gmail.com", password: hashedPassword, name: "Admin TruckManager", role: "admin" },
+      data: { email: adminEmail, password: hashedPassword, name: `Admin ${brand.name}`, role: "admin" },
     });
-    console.log("Utilisateur admin créé.");
 
     // 2. Chauffeurs depuis les données complètes
     const chauffeursData = [
@@ -234,7 +290,7 @@ export async function POST(request: Request) {
           dateMiseService: c.dateMiseService,
           chauffeurId: chauffeurs[i].id,
         },
-      } as any);
+      });
       camions.push(camion);
     }
     console.log(`${camions.length} camions créés avec les données de l'image.`);
@@ -257,18 +313,26 @@ export async function POST(request: Request) {
 
     console.log("Seeding terminé avec succès !");
 
-    return NextResponse.json({ 
-      success: true, 
-      message: "Base de données initialisée avec succès",
-      chauffeurs: chauffeurs.length,
-      camions: camions.length
-    });
+    return NextResponse.json(
+      {
+        success: true,
+        message: "Base de données initialisée avec succès",
+        chauffeurs: chauffeurs.length,
+        camions: camions.length,
+        admin: {
+          email: adminEmail,
+          // Renvoyé une seule fois, uniquement s'il a été généré : à changer dès la première connexion.
+          motDePasseTemporaire: envPassword ? undefined : adminPassword,
+        },
+      },
+      { headers: { "Cache-Control": "no-store" } }
+    );
 
   } catch (error) {
     console.error("Erreur lors du seed:", error);
-    return NextResponse.json({
-      error: "Erreur lors de l'initialisation de la base de données",
-      details: error instanceof Error ? error.message : "Erreur inconnue"
-    }, { status: 500 });
+    return NextResponse.json(
+      { error: "Erreur lors de l'initialisation de la base de données" },
+      { status: 500 }
+    );
   }
 }

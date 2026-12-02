@@ -1,7 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
-import { canWrite, hasRole } from "@/lib/rbac";
+import {
+  ApiError,
+  handleApiError,
+  optId,
+  optInt,
+  parseId,
+  readJsonObject,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { lireChampsCamion } from "@/lib/camion-input";
+import { recalculerBudgetCamion } from "@/lib/budget-server";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/camions/[id] - Récupérer un camion avec tous ses détails
 export async function GET(
@@ -9,13 +23,12 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const permitted = await hasRole(["admin", "gestionnaire"]);
-    if (!permitted.ok) {
-      return NextResponse.json({ error: "Non autorisé" }, { status: 403 });
-    }
+    // Lecture ouverte à tout utilisateur connecté (le rôle "utilisateur" est en lecture seule).
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const camionId = parseInt(id);
+    const camionId = parseId(id);
     const now = new Date();
     const currentYear = now.getFullYear();
     const startOfMonth = new Date(currentYear, now.getMonth(), 1);
@@ -135,7 +148,8 @@ export async function GET(
     const totalReparationsMois = reparationsMoisAgg._sum.cout || 0;
     const totalReparationsAnnee = reparationsAnneeAgg._sum.cout || 0;
 
-    return NextResponse.json({
+    return NextResponse.json(
+      await signerUrlsStockage({
       ...camion,
       recentCarburants,
       recentReparations: camion.reparations,
@@ -158,13 +172,10 @@ export async function GET(
           nbInterventions: reparationsAnneeCount,
         },
       },
-    });
-  } catch (error) {
-    console.error("Erreur GET /api/camions/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération du camion" },
-      { status: 500 }
+    })
     );
+  } catch (error) {
+    return handleApiError(error, "GET /api/camions/[id]", "Erreur lors de la récupération du camion");
   }
 }
 
@@ -174,64 +185,75 @@ export async function PUT(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const camionId = parseInt(id);
-    const body = await request.json();
+    const camionId = parseId(id);
+    const body = await readJsonObject(request);
 
-    const cid = body.chauffeurId ? parseInt(body.chauffeurId) : null;
+    // Mise à jour partielle : seuls les champs envoyés sont modifiés (liste blanche).
+    const data = lireChampsCamion(body, true);
 
-    // Si on change le chauffeur, on libère le chauffeur de son ancien camion éventuel
-    if (cid) {
-      await prisma.camion.updateMany({
-        where: { chauffeurId: cid, id: { not: camionId } },
-        data: { chauffeurId: null },
-      });
+    const existant = await prisma.camion.findUnique({
+      where: { id: camionId },
+      select: { kilometrageActuel: true, dotationAnnuelle: true },
+    });
+    if (!existant) {
+      return NextResponse.json({ error: "Camion non trouvé" }, { status: 404 });
     }
 
-    const camion = await prisma.camion.update({
-      where: { id: camionId },
-      data: {
-        immatriculation: body.immatriculation,
-        marque: body.marque,
-        modele: body.modele || null,
-        capaciteTonnes: parseFloat(body.capaciteTonnes),
-        statut: body.statut,
-        kilometrageActuel: body.kilometrageActuel ? parseInt(body.kilometrageActuel) : undefined,
-        dateMiseService: new Date(body.dateMiseService),
-        prochaineVisite: body.prochaineVisite ? new Date(body.prochaineVisite) : null,
-        annee: body.annee ? parseInt(body.annee) : null,
-        numeroChassis: body.numeroChassis || null,
-        couleur: body.couleur || null,
-        carburant: body.carburant || "Diesel",
-        capaciteReservoir: body.capaciteReservoir ? parseInt(body.capaciteReservoir) : null,
-        transmission: body.transmission || "Manuelle",
-        dotationAnnuelle: body.dotationAnnuelle ? parseFloat(body.dotationAnnuelle) : null,
-        // Pas de champ dédié dans le formulaire : on ne touche à cette valeur que si elle est
-        // explicitement envoyée, pour ne pas écraser silencieusement l'intervalle du véhicule
-        // à chaque modification (le seuil global des Paramètres sert de valeur par défaut).
-        frequenceVidange: body.frequenceVidange ? parseInt(body.frequenceVidange) : undefined,
-        echeanceAssurance: body.echeanceAssurance ? new Date(body.echeanceAssurance) : null,
-        numeroPoliceAssurance: body.numeroPoliceAssurance || null,
-        compagnieAssurance: body.compagnieAssurance || null,
-        notes: body.notes || null,
-        chauffeurId: cid,
-      },
+    const km = optInt(body.kilometrageActuel, "Kilométrage", { min: 0 });
+    if (km !== null && km !== existant.kilometrageActuel) {
+      // Un compteur ne recule pas : correction à la baisse réservée à l'administrateur.
+      if (km < existant.kilometrageActuel && auth.role !== "admin") {
+        throw new ApiError(
+          `Le kilométrage ne peut pas diminuer (actuel : ${existant.kilometrageActuel} km). Correction réservée à l'administrateur.`
+        );
+      }
+      data.kilometrageActuel = km;
+    }
+
+    const changeChauffeur = body.chauffeurId !== undefined;
+    const cid = changeChauffeur ? optId(body.chauffeurId, "Chauffeur") : null;
+
+    const camion = await prisma.$transaction(async (tx) => {
+      if (changeChauffeur) {
+        if (cid) {
+          const ch = await tx.chauffeur.findUnique({ where: { id: cid }, select: { id: true } });
+          if (!ch) throw new ApiError("Chauffeur introuvable", 404);
+          // Libère le chauffeur de son ancien camion éventuel
+          await tx.camion.updateMany({
+            where: { chauffeurId: cid, id: { not: camionId } },
+            data: { chauffeurId: null },
+          });
+        }
+        data.chauffeurId = cid;
+      }
+
+      const updated = await tx.camion.update({ where: { id: camionId }, data });
+
+      if (km !== null) {
+        await tx.maintenancePlanifiee.updateMany({
+          where: { camionId, statut: "planifie", kilometrageCible: { lte: km } },
+          data: { statut: "en_retard" },
+        });
+      }
+      if (data.dotationAnnuelle !== undefined) {
+        await recalculerBudgetCamion(camionId, tx);
+        return tx.camion.findUniqueOrThrow({ where: { id: camionId } });
+      }
+      return updated;
     });
 
-    await logHistory("update", "camion", camionId, `Modification du camion ${id}`);
+    await logHistory("update", "camion", camionId, `Modification du camion ${camion.immatriculation}`, auth.userId);
 
-    return NextResponse.json(camion);
+    return NextResponse.json(await signerUrlsStockage(camion));
   } catch (error) {
-    console.error("Erreur PUT /api/camions/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la modification du camion" },
-      { status: 500 }
-    );
+    if (error && typeof error === "object" && "code" in error && (error as { code: string }).code === "P2002") {
+      return NextResponse.json({ error: "Cette immatriculation existe déjà" }, { status: 409 });
+    }
+    return handleApiError(error, "PUT /api/camions/[id]", "Erreur lors de la modification du camion");
   }
 }
 
@@ -241,31 +263,41 @@ export async function DELETE(
   { params }: { params: Promise<{ id: string }> }
 ) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { id } = await params;
-    const camionId = parseInt(id);
+    const camionId = parseId(id);
 
     const camion = await prisma.camion.findUnique({
       where: { id: camionId },
-      select: { immatriculation: true },
+      select: {
+        immatriculation: true,
+        _count: { select: { voyages: true, carburants: true, reparations: true } },
+      },
     });
+    if (!camion) {
+      return NextResponse.json({ error: "Camion non trouvé" }, { status: 404 });
+    }
 
-    await prisma.camion.delete({
-      where: { id: camionId },
-    });
+    // La suppression en cascade effacerait tout l'historique financier (voyages,
+    // carburant, réparations). On la refuse : passer le camion « hors service ».
+    const { voyages, carburants, reparations } = camion._count;
+    if (voyages + carburants + reparations > 0) {
+      return NextResponse.json(
+        {
+          error: `Suppression impossible : ce camion a un historique (${voyages} voyage(s), ${carburants} dossier(s) carburant, ${reparations} réparation(s)). Passez-le plutôt au statut « Hors service ».`,
+        },
+        { status: 409 }
+      );
+    }
 
-    await logHistory("delete", "camion", camionId, `Suppression du camion ${camion?.immatriculation || id}`);
+    await prisma.camion.delete({ where: { id: camionId } });
+
+    await logHistory("delete", "camion", camionId, `Suppression du camion ${camion.immatriculation}`, auth.userId);
 
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/camions/[id]:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression du camion" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/camions/[id]", "Erreur lors de la suppression du camion");
   }
 }

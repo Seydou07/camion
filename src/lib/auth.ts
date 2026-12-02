@@ -3,7 +3,42 @@ import CredentialsProvider from "next-auth/providers/credentials";
 import { prisma } from "@/lib/prisma";
 import bcrypt from "bcryptjs";
 
+// Hash factice : comparé quand l'email n'existe pas, pour que le temps de
+// réponse ne révèle pas quels comptes existent (énumération d'utilisateurs).
+let dummyHash: string | null = null;
+function getDummyHash() {
+  if (!dummyHash) dummyHash = bcrypt.hashSync("mot-de-passe-factice", 10);
+  return dummyHash;
+}
+
+// Limitation simple des tentatives (mémoire du processus) : 10 échecs / 15 min
+// par email. Sur un hébergement multi-instances, prévoir un stockage partagé.
+const MAX_ECHECS = 10;
+const FENETRE_MS = 15 * 60 * 1000;
+const echecs = new Map<string, { count: number; first: number }>();
+
+function estBloque(email: string): boolean {
+  const e = echecs.get(email);
+  if (!e) return false;
+  if (Date.now() - e.first > FENETRE_MS) {
+    echecs.delete(email);
+    return false;
+  }
+  return e.count >= MAX_ECHECS;
+}
+
+function enregistrerEchec(email: string) {
+  const e = echecs.get(email);
+  if (!e || Date.now() - e.first > FENETRE_MS) {
+    echecs.set(email, { count: 1, first: Date.now() });
+  } else {
+    e.count += 1;
+  }
+  if (echecs.size > 10000) echecs.clear(); // borne mémoire
+}
+
 export const authOptions: NextAuthOptions = {
+  secret: process.env.NEXTAUTH_SECRET,
   providers: [
     CredentialsProvider({
       name: "Credentials",
@@ -16,23 +51,25 @@ export const authOptions: NextAuthOptions = {
           throw new Error("Email et mot de passe requis");
         }
 
-        const user = await prisma.user.findUnique({
-          where: { email: credentials.email },
+        const email = String(credentials.email).trim().toLowerCase().slice(0, 254);
+        const password = String(credentials.password).slice(0, 200);
+
+        if (estBloque(email)) {
+          throw new Error("Trop de tentatives. Réessayez dans quelques minutes.");
+        }
+
+        const user = await prisma.user.findFirst({
+          where: { email: { equals: email, mode: "insensitive" } },
         });
 
-        if (!user) {
+        const isPasswordValid = await bcrypt.compare(password, user?.password ?? getDummyHash());
+
+        if (!user || !isPasswordValid) {
+          enregistrerEchec(email);
           throw new Error("Identifiants incorrects");
         }
 
-        const isPasswordValid = await bcrypt.compare(
-          credentials.password,
-          user.password
-        );
-
-        if (!isPasswordValid) {
-          throw new Error("Identifiants incorrects");
-        }
-
+        echecs.delete(email);
         return {
           id: String(user.id),
           email: user.email,
@@ -44,6 +81,7 @@ export const authOptions: NextAuthOptions = {
   ],
   session: {
     strategy: "jwt",
+    maxAge: 7 * 24 * 60 * 60, // 7 jours
   },
   callbacks: {
     async jwt({ token, user }) {

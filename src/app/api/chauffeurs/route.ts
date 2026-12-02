@@ -1,25 +1,38 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-import { logHistory, checkRole } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import type { Prisma } from "@prisma/client";
+import { logHistory } from "@/lib/history";
+import { nomComplet } from "@/lib/format";
+import {
+  ApiError,
+  handleApiError,
+  idList,
+  optId,
+  queryFilter,
+  readJsonObject,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { lireChampsChauffeur, verifierTitulaire } from "@/lib/chauffeur-input";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/chauffeurs - Liste tous les chauffeurs
 export async function GET(request: NextRequest) {
   try {
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
+
     const { searchParams } = new URL(request.url);
-    const search = searchParams.get("search");
-    const statut = searchParams.get("statut");
+    const search = queryFilter(searchParams.get("search"));
+    const statut = queryFilter(searchParams.get("statut"));
 
-    const where: any = {};
-
-    if (statut && statut !== "tous") {
-      where.statut = statut;
-    }
-
+    const where: Prisma.ChauffeurWhereInput = {};
+    if (statut) where.statut = statut;
     if (search) {
       where.OR = [
-        { nom: { contains: search } },
-        { prenom: { contains: search } },
+        { nom: { contains: search, mode: "insensitive" } },
+        { prenom: { contains: search, mode: "insensitive" } },
       ];
     }
 
@@ -35,92 +48,61 @@ export async function GET(request: NextRequest) {
           where: { statut: "EN_COURS" },
           select: { id: true, numeroVoyage: true },
         },
+        // Voyages en cours où il est conducteur (additif)
+        voyages: {
+          where: { statut: "EN_COURS" },
+          select: { id: true, numeroVoyage: true, destination: true },
+        },
       },
       orderBy: { nom: "asc" },
     });
 
     return NextResponse.json(chauffeurs);
   } catch (error) {
-    console.error("Erreur GET /api/chauffeurs:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des chauffeurs" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/chauffeurs", "Erreur lors de la récupération des chauffeurs");
   }
 }
 
 // POST /api/chauffeurs - Créer un chauffeur
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const { authorized } = await checkRole();
-    if (!authorized) {
-      return NextResponse.json(
-        { error: "Non autorisé" },
-        { status: 401 }
-      );
-    }
+    const body = await readJsonObject(request);
+    const data = lireChampsChauffeur(body, false);
+    const titulaireId = optId(body.titulaireId, "Titulaire");
+    const camionId = optId(body.camionId, "Camion");
+    const apprentiIds = idList(body.apprentiIds, "Apprentis");
 
-    const body = await request.json();
+    const chauffeur = await prisma.$transaction(async (tx) => {
+      if (titulaireId) await verifierTitulaire(tx, titulaireId, null);
 
-    if (!body.nom) {
-      return NextResponse.json(
-        { error: "Le nom est obligatoire" },
-        { status: 400 }
-      );
-    }
-
-    const titulaireId =
-      body.titulaireId && body.titulaireId !== "aucun" ? parseInt(body.titulaireId) : null;
-
-    const chauffeur = await prisma.chauffeur.create({
-      data: {
-        nom: body.nom,
-        prenom: body.prenom || null,
-        telephone: body.telephone || null,
-        numeroPermis: body.numeroPermis || null,
-        statut: body.statut || "actif",
-        numeroCnib: body.numeroCnib || null,
-        dateExpirationCnib: body.dateExpirationCnib ? new Date(body.dateExpirationCnib) : null,
-        estApprenti: Boolean(body.estApprenti),
-        titulaireId,
-      },
-    });
-
-    // Si un camionId est fourni, lier ce camion au nouveau chauffeur (comme titulaire)
-    if (body.camionId) {
-      const cid = parseInt(body.camionId);
-      await prisma.camion.update({
-        where: { id: cid },
-        data: { chauffeurId: chauffeur.id },
+      const created = await tx.chauffeur.create({
+        data: { ...(data as Prisma.ChauffeurUncheckedCreateInput), titulaireId },
       });
-    }
 
-    // Rattacher directement des apprentis à ce nouveau titulaire, le cas échéant
-    if (Array.isArray(body.apprentiIds) && body.apprentiIds.length > 0) {
-      const ids = body.apprentiIds
-        .map((v: string | number) => parseInt(String(v)))
-        .filter((v: number) => !isNaN(v) && v !== chauffeur.id);
-      if (ids.length > 0) {
-        await prisma.chauffeur.updateMany({
-          where: { id: { in: ids } },
-          data: { titulaireId: chauffeur.id },
+      // Si un camionId est fourni, lier ce camion au nouveau chauffeur (comme titulaire)
+      if (camionId) {
+        const camion = await tx.camion.findUnique({ where: { id: camionId }, select: { id: true } });
+        if (!camion) throw new ApiError("Camion introuvable", 404);
+        await tx.camion.update({ where: { id: camionId }, data: { chauffeurId: created.id } });
+      }
+
+      // Rattacher directement des apprentis à ce nouveau titulaire, le cas échéant
+      if (apprentiIds.length > 0) {
+        await tx.chauffeur.updateMany({
+          where: { id: { in: apprentiIds } },
+          data: { titulaireId: created.id },
         });
       }
-    }
+      return created;
+    });
 
-    await logHistory("create", "chauffeur", chauffeur.id, `Création du chauffeur ${body.prenom || ''} ${body.nom}`);
+    await logHistory("create", "chauffeur", chauffeur.id, `Création du chauffeur ${nomComplet(chauffeur.prenom, chauffeur.nom)}`, auth.userId);
 
     return NextResponse.json(chauffeur, { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/chauffeurs:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création du chauffeur" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/chauffeurs", "Erreur lors de la création du chauffeur");
   }
 }

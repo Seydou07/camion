@@ -1,33 +1,52 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import {
-  calculCoutTotalReparation,
-  calculImpactBudgetReparation,
-  calculImpactCarteCarburant,
-} from "@/lib/budget";
+import { formatMontant } from "@/lib/format";
+import { calculCoutTotalReparation } from "@/lib/budget";
 import {
   appliquerVidangeSiNecessaire,
+  avancerKilometrage,
+  crediterCarteCarburant,
   debiterCarteCarburant,
   finaliserMaintenancePlanifiee,
+  recalculerBudgetCamion,
   validateBudgetCamion,
 } from "@/lib/budget-server";
-import { canWrite } from "@/lib/rbac";
+import {
+  ApiError,
+  STATUTS_REPARATION,
+  handleApiError,
+  optDate,
+  optEnum,
+  optId,
+  optInt,
+  optString,
+  parseId,
+  queryFilter,
+  readJsonObject,
+  reqString,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+import { impactsReparation, lireMainOeuvre, lirePieces } from "@/lib/reparation-input";
+import { synchroniserStockReparation } from "@/lib/stock";
+
+export const dynamic = "force-dynamic";
 
 // GET /api/reparations - Liste les réparations
 export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
-    const camionId = searchParams.get("camionId");
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
 
-    const where: Record<string, unknown> = {};
-    if (camionId && camionId !== "tous") {
-      where.camionId = parseInt(camionId);
-    }
-    const statut = searchParams.get("statut");
-    if (statut && statut !== "tous") {
-      where.statut = statut;
-    }
+    const { searchParams } = new URL(request.url);
+    const camionId = optId(searchParams.get("camionId"), "Camion");
+    const statut = queryFilter(searchParams.get("statut"));
+
+    const where: Prisma.ReparationWhereInput = {};
+    if (camionId) where.camionId = camionId;
+    if (statut) where.statut = statut;
 
     const reparations = await prisma.reparation.findMany({
       where,
@@ -47,214 +66,177 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(reparations);
   } catch (error) {
-    console.error("Erreur GET /api/reparations:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des réparations" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/reparations", "Erreur lors de la récupération des réparations");
   }
 }
 
 // POST /api/reparations - Ajouter une réparation avec pièces changées
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
+
+    const body = await readJsonObject(request);
+
+    if (!body.camionId || !body.type || !body.garage || !body.description) {
+      return NextResponse.json(
+        { error: "Champs obligatoires manquants : camionId, type, garage, description" },
+        { status: 400 }
+      );
     }
 
-    const body = await request.json();
+    const camionId = optId(body.camionId, "Camion")!;
+    const type = reqString(body.type, "Type", 50);
+    const garage = reqString(body.garage, "Garage", 200);
+    const description = reqString(body.description, "Description", 5000);
+    const km = optInt(body.kilometrage, "Kilométrage", { min: 0 }) ?? 0;
+    const { mainOeuvreCout, mainOeuvreSource } = lireMainOeuvre(body);
+    const statut = optEnum(body.statut, STATUTS_REPARATION, "Statut", "terminee");
+    const pieces = lirePieces(body.piecesChangees);
+    const date = optDate(body.date, "Date") ?? new Date();
+    const dateFin = optDate(body.dateFin, "Date de fin");
+    if (dateFin && dateFin < date) {
+      throw new ApiError("La date de fin doit être postérieure à la date de début");
+    }
 
-    if (
-      !body.camionId ||
-      !body.type ||
-      !body.garage ||
-      !body.description ||
-      body.cout === undefined
-    ) {
+    // Le coût total est TOUJOURS recalculé : pièces + main d'œuvre (le champ "cout"
+    // éventuellement envoyé par le client est ignoré pour éviter toute incohérence).
+    const cout = calculCoutTotalReparation(mainOeuvreCout, pieces);
+    const impacts = impactsReparation(statut, mainOeuvreCout, mainOeuvreSource, pieces);
+    const carteCarburantId = optId(body.carteCarburantId, "Carte carburant");
+
+    if (impacts.carte > 0 && !carteCarburantId) {
       return NextResponse.json(
         {
           error:
-            "Champs obligatoires manquants : camionId, type, garage, description, cout",
+            "Une carte carburant est requise lorsque la main d'œuvre ou des pièces sont payées par carte.",
         },
         { status: 400 }
       );
     }
 
-    const camionId = parseInt(body.camionId);
-    const km = body.kilometrage ? parseInt(body.kilometrage) : 0;
-    const mainOeuvreCout = body.mainOeuvreCout
-      ? parseFloat(body.mainOeuvreCout)
-      : 0;
-    const mainOeuvreSource = body.mainOeuvreSource || null;
-    const statut = body.statut || "terminee";
-    const pieces: {
-      nom: string;
-      quantite: number;
-      prixUnitaire: number;
-      sourcePaiement: string | null;
-    }[] = (body.piecesChangees || []).map((p: {
-      nom: string;
-      quantite: number;
-      prixUnitaire: number;
-      sourcePaiement?: string;
-    }) => ({
-      nom: p.nom,
-      quantite: parseInt(String(p.quantite)),
-      prixUnitaire: parseFloat(String(p.prixUnitaire)),
-      sourcePaiement: p.sourcePaiement || null,
-    }));
+    // Tout ou rien : débit carte, création, kilométrage, maintenance, budget.
+    // (Auparavant la carte était débitée même si la création échouait ensuite.)
+    const reparation = await prisma.$transaction(async (tx) => {
+      const camion = await tx.camion.findUnique({ where: { id: camionId }, select: { id: true } });
+      if (!camion) throw new ApiError("Camion introuvable", 404);
 
-    const cout = calculCoutTotalReparation(mainOeuvreCout, pieces);
-    const impactBudget = calculImpactBudgetReparation({
-      mainOeuvreCout,
-      mainOeuvreSource,
-      piecesChangees: pieces,
-    });
-    const impactCarte = calculImpactCarteCarburant(
-      mainOeuvreCout,
-      mainOeuvreSource,
-      pieces
-    );
-
-    const camion = await prisma.camion.findUnique({
-      where: { id: camionId },
-      select: { kilometrageActuel: true },
-    });
-
-    if (!camion) {
-      return NextResponse.json({ error: "Camion introuvable" }, { status: 404 });
-    }
-
-    if (impactBudget > 0) {
-      const budgetCheck = await validateBudgetCamion(camionId, impactBudget);
-      if (!budgetCheck.ok) {
-        return NextResponse.json({ error: budgetCheck.error }, { status: 400 });
+      if (impacts.budget > 0) {
+        const budgetCheck = await validateBudgetCamion(camionId, impacts.budget, tx);
+        if (!budgetCheck.ok) throw new ApiError(budgetCheck.error);
       }
-    }
-
-    const carteCarburantId = body.carteCarburantId
-      ? parseInt(body.carteCarburantId)
-      : null;
-
-    if (impactCarte > 0) {
-      if (!carteCarburantId) {
-        return NextResponse.json(
-          {
-            error:
-              "Une carte carburant est requise lorsque la main d'œuvre ou des pièces sont payées par carte.",
-          },
-          { status: 400 }
-        );
+      if (impacts.carte > 0 && carteCarburantId) {
+        await debiterCarteCarburant(carteCarburantId, impacts.carte, tx);
       }
-      try {
-        await debiterCarteCarburant(carteCarburantId, impactCarte);
-      } catch (err: unknown) {
-        const message =
-          err instanceof Error ? err.message : "Erreur carte carburant";
-        return NextResponse.json({ error: message }, { status: 400 });
-      }
-    }
 
-    const reparation = await prisma.reparation.create({
-      data: {
-        camionId,
-        date: body.date ? new Date(body.date) : new Date(),
-        type: body.type,
-        garage: body.garage,
-        description: body.description,
-        cout,
-        kilometrage: km,
-        dateFin: body.dateFin ? new Date(body.dateFin) : null,
-        reference: body.reference || null,
-        statut,
-        mainOeuvreCout,
-        mainOeuvreSource,
-        carteCarburantId,
-        piecesChangees: {
-          create: pieces.map((p) => ({
-            nom: p.nom,
-            quantite: p.quantite,
-            prixUnitaire: p.prixUnitaire,
-            sourcePaiement: p.sourcePaiement,
-          })),
-        },
-      },
-      include: {
-        piecesChangees: true,
-      },
-    });
-
-    if (km > camion.kilometrageActuel) {
-      await prisma.camion.update({
-        where: { id: camionId },
-        data: { kilometrageActuel: km },
-      });
-
-      await prisma.maintenancePlanifiee.updateMany({
-        where: {
+      const created = await tx.reparation.create({
+        data: {
           camionId,
-          statut: "planifie",
-          kilometrageCible: { lte: km },
+          date,
+          type,
+          garage,
+          description,
+          cout,
+          kilometrage: km,
+          dateFin,
+          reference: optString(body.reference, 100),
+          statut,
+          mainOeuvreCout,
+          mainOeuvreSource,
+          carteCarburantId: impacts.carte > 0 ? carteCarburantId : null,
+          piecesChangees: { create: pieces },
         },
-        data: { statut: "en_retard" },
+        include: { piecesChangees: true },
       });
-    }
 
-    if (statut === "terminee") {
-      await appliquerVidangeSiNecessaire(
+      await synchroniserStockReparation(tx, {
+        reparationId: created.id,
         camionId,
-        body.type,
-        statut,
-        km
-      );
-      await finaliserMaintenancePlanifiee(
-        camionId,
-        body.type,
-        reparation.id,
-        km
-      );
-    }
+        pieces,
+        annulee: statut === "annulee" || statut === "annule",
+        reference: created.reference,
+        utilisateurId: auth.userId,
+      });
 
-    await logHistory("create", "reparation", reparation.id, `Réparation ${reparation.type} (${reparation.garage}) d'un montant de ${cout} F`);
+      await avancerKilometrage(camionId, km, tx);
+
+      if (statut === "terminee") {
+        await appliquerVidangeSiNecessaire(camionId, type, statut, km, tx);
+        await finaliserMaintenancePlanifiee(camionId, type, created.id, km, tx);
+      }
+      await recalculerBudgetCamion(camionId, tx);
+      return created;
+    });
+
+    await logHistory(
+      "create",
+      "reparation",
+      reparation.id,
+      `Réparation ${reparation.type} (${reparation.garage}) d'un montant de ${formatMontant(cout)}`,
+      auth.userId
+    );
 
     return NextResponse.json(reparation, { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/reparations:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de l'ajout de la réparation" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/reparations", "Erreur lors de l'ajout de la réparation");
   }
 }
 
-// DELETE /api/reparations - Supprimer une réparation
+// DELETE /api/reparations?id= - Supprimer une réparation
 export async function DELETE(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
     const { searchParams } = new URL(request.url);
-    const id = searchParams.get("id");
-
-    if (!id) {
+    const idRaw = searchParams.get("id");
+    if (!idRaw) {
       return NextResponse.json({ error: "id requis" }, { status: 400 });
     }
+    const id = parseId(idRaw);
 
-    const reparation = await prisma.reparation.findUnique({
-      where: { id: parseInt(id) },
-      select: { type: true, garage: true },
+    const reparation = await prisma.$transaction(async (tx) => {
+      const existante = await tx.reparation.findUnique({
+        where: { id },
+        include: { piecesChangees: true },
+      });
+      if (!existante) throw new ApiError("Réparation introuvable", 404);
+
+      // Rembourse la carte carburant éventuellement débitée, puis recalcule le budget.
+      const { carte } = impactsReparation(
+        existante.statut,
+        existante.mainOeuvreCout,
+        existante.mainOeuvreSource,
+        existante.piecesChangees
+      );
+      if (carte > 0 && existante.carteCarburantId) {
+        await crediterCarteCarburant(existante.carteCarburantId, carte, tx);
+      }
+
+      // Remet en stock les pièces prélevées avant de supprimer la réparation.
+      await synchroniserStockReparation(tx, {
+        reparationId: id,
+        camionId: existante.camionId,
+        pieces: [],
+        annulee: true,
+        reference: existante.reference,
+        utilisateurId: auth.userId,
+      });
+
+      await tx.reparation.delete({ where: { id } });
+      await recalculerBudgetCamion(existante.camionId, tx);
+      return existante;
     });
-    await prisma.reparation.delete({ where: { id: parseInt(id) } });
-    await logHistory("delete", "reparation", parseInt(id), `Suppression de la réparation (${reparation?.type} - ${reparation?.garage})`);
+
+    await logHistory(
+      "delete",
+      "reparation",
+      id,
+      `Suppression de la réparation (${reparation.type} - ${reparation.garage})`,
+      auth.userId
+    );
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error("Erreur DELETE /api/reparations:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la suppression de la réparation" },
-      { status: 500 }
-    );
+    return handleApiError(error, "DELETE /api/reparations", "Erreur lors de la suppression de la réparation");
   }
 }

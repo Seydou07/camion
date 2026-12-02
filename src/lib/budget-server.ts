@@ -1,51 +1,110 @@
+import { Prisma } from "@prisma/client";
 import { prisma } from "./prisma";
 import {
   calculBudgetConsomme,
+  calculImpactBudgetReparation,
   formatBudgetError,
   getYearDateRange,
 } from "./budget";
+import { ApiError } from "./api";
 
-export async function getBudgetConsommeCamion(camionId: number, year?: number) {
+/** Client Prisma utilisable aussi bien hors transaction qu'à l'intérieur. */
+export type Db = Prisma.TransactionClient;
+
+/** Types de mouvements qui consomment réellement le budget (les PREVISIONS non). */
+export const MOUVEMENTS_REELS = ["DEPENSE", "COMPLEMENT", "AJUSTEMENT"] as const;
+
+/**
+ * Budget consommé par un camion sur l'année civile :
+ * carburant réel (hors prévisions) + péages/autres frais des voyages clôturés
+ * dans l'année + part des réparations imputée au budget véhicule.
+ */
+export async function getBudgetConsommeCamion(
+  camionId: number,
+  year?: number,
+  db: Db = prisma
+) {
   const dateFilter = getYearDateRange(year);
 
-  const [mvs, reparations, voyages] = await Promise.all([
-    prisma.mouvementCarburant.findMany({
+  const [fuelAgg, reparations, voyagesAgg] = await Promise.all([
+    db.mouvementCarburant.aggregate({
       where: {
         carburant: { camionId },
         dateOperation: dateFilter,
+        typeOperation: { in: [...MOUVEMENTS_REELS] },
+      },
+      _sum: { montant: true },
+    }),
+    db.reparation.findMany({
+      where: { camionId, date: dateFilter, statut: { notIn: ["annulee", "annule"] } },
+      select: {
+        mainOeuvreCout: true,
+        mainOeuvreSource: true,
+        piecesChangees: {
+          select: { quantite: true, prixUnitaire: true, sourcePaiement: true },
+        },
       },
     }),
-    prisma.reparation.findMany({
-      where: { camionId, date: dateFilter },
-      include: { piecesChangees: true },
-    }),
-    prisma.voyage.findMany({
-      where: {
-        camionId,
-        statut: "CLOTURE",
-        OR: [
-          { coutPeages: { gt: 0 } },
-          { autresCouts: { gt: 0 } },
-        ],
-      },
-      select: { coutPeages: true, autresCouts: true },
+    // Correctif : auparavant les frais de TOUS les voyages clôturés (toutes années)
+    // étaient imputés au budget de l'année en cours.
+    db.voyage.aggregate({
+      where: { camionId, statut: "CLOTURE", dateFin: dateFilter },
+      _sum: { coutPeages: true, autresCouts: true },
     }),
   ]);
 
-  // Seuls les mouvements réels (DEPENSE, COMPLEMENT, AJUSTEMENT) consomment le budget.
-  // Les PREVISIONS de voyage ne sont pas déduites.
-  const fuelTotal = mvs
-    .filter((m) => m.typeOperation !== "PREVISION")
-    .reduce((sum, m) => sum + m.montant, 0);
-  const extrasVoyages = voyages.reduce(
-    (sum, v) => sum + (v.coutPeages || 0) + (v.autresCouts || 0),
-    0
-  );
+  const fuelTotal = fuelAgg._sum.montant || 0;
+  const extrasVoyages =
+    (voyagesAgg._sum.coutPeages || 0) + (voyagesAgg._sum.autresCouts || 0);
   return calculBudgetConsomme(fuelTotal + extrasVoyages, reparations);
 }
 
-export async function validateBudgetCamion(camionId: number, montantAjout: number) {
-  const camion = await prisma.camion.findUnique({
+/**
+ * Même calcul que getBudgetConsommeCamion, pour toute la flotte en 3 requêtes.
+ * Retourne une Map camionId → budget consommé (année civile).
+ */
+export async function getBudgetsConsommesFlotte(
+  year?: number,
+  db: Db = prisma
+): Promise<Map<number, number>> {
+  const dateFilter = getYearDateRange(year);
+  const [mouvements, reparations, voyages] = await Promise.all([
+    db.mouvementCarburant.findMany({
+      where: { dateOperation: dateFilter, typeOperation: { in: [...MOUVEMENTS_REELS] } },
+      select: { montant: true, carburant: { select: { camionId: true } } },
+    }),
+    db.reparation.findMany({
+      where: { date: dateFilter, statut: { notIn: ["annulee", "annule"] } },
+      select: {
+        camionId: true,
+        mainOeuvreCout: true,
+        mainOeuvreSource: true,
+        piecesChangees: {
+          select: { quantite: true, prixUnitaire: true, sourcePaiement: true },
+        },
+      },
+    }),
+    db.voyage.groupBy({
+      by: ["camionId"],
+      where: { statut: "CLOTURE", dateFin: dateFilter },
+      _sum: { coutPeages: true, autresCouts: true },
+    }),
+  ]);
+
+  const totals = new Map<number, number>();
+  const add = (id: number, v: number) => totals.set(id, (totals.get(id) || 0) + v);
+  for (const m of mouvements) add(m.carburant.camionId, m.montant);
+  for (const r of reparations) add(r.camionId, calculImpactBudgetReparation(r));
+  for (const v of voyages) add(v.camionId, (v._sum.coutPeages || 0) + (v._sum.autresCouts || 0));
+  return totals;
+}
+
+export async function validateBudgetCamion(
+  camionId: number,
+  montantAjout: number,
+  db: Db = prisma
+) {
+  const camion = await db.camion.findUnique({
     where: { id: camionId },
     select: { dotationAnnuelle: true },
   });
@@ -54,7 +113,7 @@ export async function validateBudgetCamion(camionId: number, montantAjout: numbe
     return { ok: true as const };
   }
 
-  const consomme = await getBudgetConsommeCamion(camionId);
+  const consomme = await getBudgetConsommeCamion(camionId, undefined, db);
 
   if (consomme + montantAjout > camion.dotationAnnuelle) {
     return {
@@ -66,19 +125,18 @@ export async function validateBudgetCamion(camionId: number, montantAjout: numbe
   return { ok: true as const };
 }
 
-export async function recalculerBudgetCamion(camionId: number) {
-  const camion = await prisma.camion.findUnique({
+/** Recalcule et stocke budgetConsomme / budgetRestant (cache dénormalisé). */
+export async function recalculerBudgetCamion(camionId: number, db: Db = prisma) {
+  const camion = await db.camion.findUnique({
     where: { id: camionId },
     select: { dotationAnnuelle: true },
   });
   if (!camion) return;
 
-  // Cohérent avec getBudgetConsommeCamion : réel uniquement, année en cours,
-  // carburant hors prévisions + péages/autres frais des voyages clôturés + réparations imputées.
-  const consomme = await getBudgetConsommeCamion(camionId);
+  const consomme = await getBudgetConsommeCamion(camionId, undefined, db);
   const dotation = camion.dotationAnnuelle || 0;
 
-  await prisma.camion.update({
+  await db.camion.update({
     where: { id: camionId },
     data: {
       budgetConsomme: consomme,
@@ -87,55 +145,129 @@ export async function recalculerBudgetCamion(camionId: number) {
   });
 }
 
+/**
+ * Recalcule les totaux d'un dossier carburant à partir de ses mouvements et
+ * reçus (source de vérité), au lieu d'incréments susceptibles de diverger.
+ */
+export async function recalculerTotauxCarburant(carburantId: number, db: Db = prisma) {
+  const [parType, recus, dossier] = await Promise.all([
+    db.mouvementCarburant.groupBy({
+      by: ["typeOperation"],
+      where: { carburantId },
+      _sum: { montant: true },
+    }),
+    db.recuCarburant.aggregate({
+      where: { mouvement: { carburantId } },
+      _sum: { montantRecu: true },
+    }),
+    db.carburant.findUnique({
+      where: { id: carburantId },
+      select: { voyage: { select: { montantPrevisionCarburant: true } } },
+    }),
+  ]);
+  const somme = (t: string) =>
+    parType.find((p) => p.typeOperation === t)?._sum.montant || 0;
+
+  return db.carburant.update({
+    where: { id: carburantId },
+    data: {
+      // Prévision = prévision du voyage + mouvements PREVISION (cf. previsionDossier).
+      montantPrevision: (dossier?.voyage?.montantPrevisionCarburant || 0) + somme("PREVISION"),
+      totalComplements: somme("COMPLEMENT"),
+      // Les ajustements (éventuellement négatifs) corrigent les dépenses.
+      totalDepenses: somme("DEPENSE") + somme("AJUSTEMENT"),
+      totalRecuValide: recus._sum.montantRecu || 0,
+    },
+  });
+}
+
+/**
+ * Fait avancer le compteur du camion (jamais de recul) et passe en retard les
+ * maintenances planifiées dont la cible kilométrique est atteinte.
+ */
+export async function avancerKilometrage(camionId: number, km: number | null | undefined, db: Db = prisma) {
+  if (km === null || km === undefined || !Number.isFinite(km) || km <= 0) return;
+  await db.camion.updateMany({
+    where: { id: camionId, kilometrageActuel: { lt: km } },
+    data: { kilometrageActuel: km },
+  });
+  await db.maintenancePlanifiee.updateMany({
+    where: { camionId, statut: "planifie", kilometrageCible: { lte: km } },
+    data: { statut: "en_retard" },
+  });
+}
+
 export async function appliquerVidangeSiNecessaire(
   camionId: number,
   type: string,
   statut: string,
-  kilometrage: number
+  kilometrage: number,
+  db: Db = prisma
 ) {
   if (type !== "vidange" || statut !== "terminee") return;
 
-  const km =
-    kilometrage > 0
-      ? kilometrage
-      : (
-          await prisma.camion.findUnique({
-            where: { id: camionId },
-            select: { kilometrageActuel: true },
-          })
-        )?.kilometrageActuel;
-
-  if (km === undefined) return;
-
-  await prisma.camion.update({
+  const camion = await db.camion.findUnique({
     where: { id: camionId },
-    data: { dernierKilometrageVidange: km },
+    select: { kilometrageActuel: true, frequenceVidange: true },
+  });
+  if (!camion) return;
+  const km = kilometrage > 0 ? kilometrage : camion.kilometrageActuel;
+
+  await db.camion.update({
+    where: { id: camionId },
+    data: {
+      dernierKilometrageVidange: km,
+      ...(camion.frequenceVidange
+        ? { kilometrageProchaineVidange: km + camion.frequenceVidange }
+        : {}),
+    },
   });
 }
 
+/**
+ * Débite une carte carburant de façon atomique (pas de solde négatif même en
+ * cas de requêtes concurrentes). Lève une ApiError (400) si solde insuffisant.
+ */
 export async function debiterCarteCarburant(
   carteCarburantId: number,
-  montant: number
+  montant: number,
+  db: Db = prisma
 ) {
   if (montant <= 0) return;
 
-  const carte = await prisma.carteCarburant.findUnique({
+  const carte = await db.carteCarburant.findUnique({
     where: { id: carteCarburantId },
   });
 
   if (!carte) {
-    throw new Error("Carte carburant introuvable");
+    throw new ApiError("Carte carburant introuvable", 404);
+  }
+  if (carte.statut !== "actif") {
+    throw new ApiError("Carte carburant inactive");
   }
 
-  if (carte.solde < montant) {
-    throw new Error(
+  const res = await db.carteCarburant.updateMany({
+    where: { id: carteCarburantId, solde: { gte: montant } },
+    data: { solde: { decrement: montant } },
+  });
+
+  if (res.count === 0) {
+    throw new ApiError(
       `Solde carte insuffisant (${Math.round(carte.solde).toLocaleString("fr-FR")} F disponibles, ${Math.round(montant).toLocaleString("fr-FR")} F requis).`
     );
   }
+}
 
-  await prisma.carteCarburant.update({
+/** Recrédite une carte (modification à la baisse / suppression d'une réparation). */
+export async function crediterCarteCarburant(
+  carteCarburantId: number,
+  montant: number,
+  db: Db = prisma
+) {
+  if (montant <= 0) return;
+  await db.carteCarburant.updateMany({
     where: { id: carteCarburantId },
-    data: { solde: carte.solde - montant },
+    data: { solde: { increment: montant } },
   });
 }
 
@@ -143,9 +275,10 @@ export async function finaliserMaintenancePlanifiee(
   camionId: number,
   type: string,
   reparationId: number,
-  kilometrage: number
+  kilometrage: number,
+  db: Db = prisma
 ) {
-  const maintenanceActive = await prisma.maintenancePlanifiee.findFirst({
+  const maintenanceActive = await db.maintenancePlanifiee.findFirst({
     where: {
       camionId,
       type,
@@ -156,13 +289,13 @@ export async function finaliserMaintenancePlanifiee(
 
   if (!maintenanceActive) return;
 
-  await prisma.maintenancePlanifiee.update({
+  await db.maintenancePlanifiee.update({
     where: { id: maintenanceActive.id },
     data: { statut: "realise" },
   });
 
   if (maintenanceActive.frequenceKilometrage) {
-    const camion = await prisma.camion.findUnique({
+    const camion = await db.camion.findUnique({
       where: { id: camionId },
       select: { kilometrageActuel: true },
     });
@@ -173,7 +306,7 @@ export async function finaliserMaintenancePlanifiee(
       nouveauDernier + maintenanceActive.frequenceKilometrage;
     const nouveauStatut = kmActuel >= nouveauCible ? "en_retard" : "planifie";
 
-    await prisma.maintenancePlanifiee.create({
+    await db.maintenancePlanifiee.create({
       data: {
         camionId,
         type: maintenanceActive.type,
@@ -185,4 +318,27 @@ export async function finaliserMaintenancePlanifiee(
       },
     });
   }
+}
+
+/**
+ * Ajoute `utilisateur: { id, name } | null` à chaque mouvement (auteur de la saisie),
+ * en une seule requête (pas de relation Prisma sur utilisateurId).
+ */
+export async function ajouterAuteursMouvements<
+  M extends { utilisateurId: number | null },
+  D extends { mouvements: M[] }
+>(dossiers: D[], db: Db = prisma) {
+  const ids = new Set<number>();
+  for (const d of dossiers) for (const m of d.mouvements) if (m.utilisateurId) ids.add(m.utilisateurId);
+  const users = ids.size
+    ? await db.user.findMany({ where: { id: { in: [...ids] } }, select: { id: true, name: true } })
+    : [];
+  const parId = new Map(users.map((u) => [u.id, u]));
+  return dossiers.map((d) => ({
+    ...d,
+    mouvements: d.mouvements.map((m) => ({
+      ...m,
+      utilisateur: m.utilisateurId ? parId.get(m.utilisateurId) ?? null : null,
+    })),
+  }));
 }

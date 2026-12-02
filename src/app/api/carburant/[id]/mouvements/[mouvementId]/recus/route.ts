@@ -1,93 +1,78 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/prisma";
-
-function toNumber(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
+import { signerUrlsStockage } from "@/lib/storage";
+import { logHistory } from "@/lib/history";
+import { formatMontant } from "@/lib/format";
+import { recalculerTotauxCarburant } from "@/lib/budget-server";
+import {
+  ApiError,
+  handleApiError,
+  optInt,
+  optString,
+  parseId,
+  readJsonObject,
+  reqNumber,
+  requireWrite,
+  safeFileUrl,
+} from "@/lib/api";
 
 // POST /api/carburant/[id]/mouvements/[mouvementId]/recus - Ajouter un reçu à un mouvement
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string; mouvementId: string }> }
 ) {
-  const { id: idParam, mouvementId: mouvementIdParam } = await params;
   try {
-    const carburantId = parseInt(idParam);
-    const mouvementId = parseInt(mouvementIdParam);
+    // Correctif : cette route n'exigeait AUCUNE authentification.
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    if (isNaN(carburantId) || isNaN(mouvementId)) {
-      return NextResponse.json({ error: "IDs invalides" }, { status: 400 });
-    }
+    const { id: idParam, mouvementId: mouvementIdParam } = await params;
+    const carburantId = parseId(idParam, "ID de dossier");
+    const mouvementId = parseId(mouvementIdParam, "ID de mouvement");
 
-    const body = await request.json();
-    const { cheminImage, montantRecu, commentaire, nomFichier, mimeType, tailleOctets } = body;
-
-    if (!cheminImage || montantRecu === undefined) {
+    const body = await readJsonObject(request);
+    if (!body.cheminImage || body.montantRecu === undefined) {
       return NextResponse.json(
         { error: "cheminImage et montantRecu sont requis" },
         { status: 400 }
       );
     }
 
-    const montantFloat = parseFloat(montantRecu);
-    if (isNaN(montantFloat) || montantFloat < 0) {
-      return NextResponse.json(
-        { error: "Le montant du reçu doit être un nombre valide" },
-        { status: 400 }
-      );
-    }
-
-    // Vérifier que le mouvement existe et appartient au dossier
-    const mouvement = await prisma.mouvementCarburant.findFirst({
-      where: {
-        id: mouvementId,
-        carburantId: carburantId,
-      },
-    });
-
-    if (!mouvement) {
-      return NextResponse.json(
-        { error: "Mouvement introuvable dans ce dossier" },
-        { status: 404 }
-      );
-    }
+    const cheminImage = safeFileUrl(body.cheminImage, "Reçu");
+    const montantFloat = reqNumber(body.montantRecu, "Montant du reçu", { min: 0 });
 
     const recu = await prisma.$transaction(async (tx) => {
-      // 1. Créer le reçu
+      // Vérifier que le mouvement existe et appartient au dossier
+      const mouvement = await tx.mouvementCarburant.findFirst({
+        where: { id: mouvementId, carburantId },
+        select: { id: true },
+      });
+      if (!mouvement) throw new ApiError("Mouvement introuvable dans ce dossier", 404);
+
       const nouveauRecu = await tx.recuCarburant.create({
         data: {
           mouvementId,
           cheminImage,
-          nomFichier: nomFichier || null,
-          mimeType: mimeType || null,
-          tailleOctets: toNumber(tailleOctets),
+          nomFichier: optString(body.nomFichier, 200),
+          mimeType: optString(body.mimeType, 100),
+          tailleOctets: optInt(body.tailleOctets, "Taille du reçu", { min: 0 }),
           montantRecu: montantFloat,
-          commentaire: commentaire || null,
+          commentaire: optString(body.commentaire, 500),
         },
       });
 
-      // 2. Mettre à jour totalRecuValide sur le dossier
-      await tx.carburant.update({
-        where: { id: carburantId },
-        data: {
-          totalRecuValide: { increment: montantFloat },
-        },
-      });
-
+      await recalculerTotauxCarburant(carburantId, tx);
       return nouveauRecu;
     });
 
-    return NextResponse.json(recu, { status: 201 });
+    await logHistory("create", "carburant", carburantId, `Reçu de ${formatMontant(montantFloat)} ajouté au mouvement #${mouvementId}`, auth.userId);
+
+    return NextResponse.json(await signerUrlsStockage(recu), { status: 201 });
   } catch (error) {
-    console.error(
-      `Erreur POST /api/carburant/${idParam}/mouvements/${mouvementIdParam}/recus:`,
-      error
-    );
-    return NextResponse.json(
-      { error: "Erreur lors de l'ajout du reçu" },
-      { status: 500 }
+    return handleApiError(
+      error,
+      "POST /api/carburant/[id]/mouvements/[mouvementId]/recus",
+      "Erreur lors de l'ajout du reçu"
     );
   }
 }

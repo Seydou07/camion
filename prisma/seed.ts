@@ -4,6 +4,12 @@ import bcrypt from "bcryptjs";
 const prisma = new PrismaClient();
 
 async function main() {
+  // Vérifié AVANT tout effacement. Identifiants admin fournis par l'environnement (plus de mot de passe codé en dur).
+  const adminEmail = (process.env.ADMIN_SEED_EMAIL || "admin@example.com").trim().toLowerCase();
+  const adminPassword = process.env.ADMIN_SEED_PASSWORD;
+  if (!adminPassword || adminPassword.length < 12) {
+    throw new Error("Définissez ADMIN_SEED_PASSWORD (12 caractères minimum) avant de lancer le seed.");
+  }
   console.log("Nettoyage complet de la base de données...");
 
   await prisma.recuCarburant.deleteMany();
@@ -22,11 +28,11 @@ async function main() {
   console.log("Base de données nettoyée.");
 
   // 1. Admin user
-  const hashedPassword = await bcrypt.hash("admin123", 10);
+  const hashedPassword = await bcrypt.hash(adminPassword, 12);
   await prisma.user.create({
-    data: { email: "admin@gmail.com", password: hashedPassword, name: "Admin TruckManager", role: "admin" },
+    data: { email: adminEmail, password: hashedPassword, name: "Administrateur", role: "admin" },
   });
-  console.log("Utilisateur admin créé.");
+  console.log(`Utilisateur admin créé (${adminEmail}).`);
 
   // 2. Chauffeurs depuis les données complètes
   const chauffeursData = [

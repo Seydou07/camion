@@ -1,17 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
+import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
 import { logHistory } from "@/lib/history";
-import { canWrite } from "@/lib/rbac";
+import {
+  STATUTS_CARTE,
+  handleApiError,
+  optEnum,
+  optNumber,
+  queryFilter,
+  readJsonObject,
+  reqString,
+  requireAuth,
+  requireWrite,
+} from "@/lib/api";
+
+export const dynamic = "force-dynamic";
 
 export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
-    const statut = searchParams.get("statut");
+    const auth = await requireAuth();
+    if (auth instanceof NextResponse) return auth;
 
-    const where: any = {};
-    if (statut && statut !== "tous") {
-      where.statut = statut;
-    }
+    const { searchParams } = new URL(request.url);
+    const statut = queryFilter(searchParams.get("statut"));
+
+    const where: Prisma.CarteCarburantWhereInput = {};
+    if (statut) where.statut = statut;
 
     const cartes = await prisma.carteCarburant.findMany({
       where,
@@ -20,46 +34,29 @@ export async function GET(request: NextRequest) {
 
     return NextResponse.json(cartes);
   } catch (error) {
-    console.error("Erreur GET /api/cartes-carburant:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la récupération des cartes carburant" },
-      { status: 500 }
-    );
+    return handleApiError(error, "GET /api/cartes-carburant", "Erreur lors de la récupération des cartes carburant");
   }
 }
 
 export async function POST(request: NextRequest) {
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const body = await request.json();
-
-    if (!body.numeroCarte) {
-      return NextResponse.json(
-        { error: "Champs obligatoires manquants : numeroCarte" },
-        { status: 400 }
-      );
-    }
+    const body = await readJsonObject(request);
 
     const carte = await prisma.carteCarburant.create({
       data: {
-        numeroCarte: body.numeroCarte,
-        solde: body.solde ? parseFloat(body.solde) : 0,
-        statut: body.statut || "actif",
+        numeroCarte: reqString(body.numeroCarte, "Numéro de carte", 50),
+        solde: optNumber(body.solde, "Solde", { min: 0 }) ?? 0,
+        statut: optEnum(body.statut, STATUTS_CARTE, "Statut", "actif"),
       },
     });
 
-    await logHistory("create", "carte-carburant", carte.id, `Création de la carte carburant ${carte.numeroCarte}`);
+    await logHistory("create", "carte-carburant", carte.id, `Création de la carte carburant ${carte.numeroCarte}`, auth.userId);
 
     return NextResponse.json(carte, { status: 201 });
   } catch (error) {
-    console.error("Erreur POST /api/cartes-carburant:", error);
-    return NextResponse.json(
-      { error: "Erreur lors de la création de la carte carburant" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/cartes-carburant", "Erreur lors de la création de la carte carburant");
   }
 }

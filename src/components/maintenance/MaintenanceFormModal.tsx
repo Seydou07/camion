@@ -1,402 +1,622 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Modal, Input, Select, Button, Textarea } from "@/components/ui";
+import React from "react";
+import useSWR from "swr";
+import { Plus, Trash2 } from "lucide-react";
+import {
+  Button,
+  Divider,
+  Input,
+  Modal,
+  NativeSelect,
+  Section,
+  Select,
+  SummaryRow,
+  Textarea,
+  useToast,
+} from "@/components/ui";
+import type { SelectOption } from "@/components/ui";
+import { api } from "@/lib/api-client";
+import { fetcher } from "@/lib/fetcher";
+import { nombre } from "@/lib/format";
+import { fcfa, km as formatKm, toDateInput } from "@/lib/format";
+import { TYPES_REPARATION } from "@/lib/labels";
+import {
+  SOURCES_PAIEMENT,
+  STATUTS_REPARATION,
+  libelleType,
+  type CamionLite,
+  type CarteCarburantLite,
+  type Reparation,
+  type ReparationPrefill,
+} from "./types";
 
 interface MaintenanceFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSuccess: () => void;
-  initialData?: any; // If provided, we're editing an existing intervention
-  prefill?: { camionId?: number | string; type?: string; kilometrage?: number | string }; // Pré-remplissage pour une nouvelle intervention
-  camions: any[];
-  cartesCarburant: any[];
+  /** Appelé après un enregistrement réussi (la fenêtre ne se ferme pas d'elle-même). */
+  onSuccess: (reparation?: Reparation) => void;
+  /** Réparation à modifier. Absent : création. */
+  initialData?: Reparation | null;
+  /** Préremplissage d'une nouvelle réparation (alerte, plan d'entretien, voyage). */
+  prefill?: ReparationPrefill;
+  camions: CamionLite[];
+  cartesCarburant: CarteCarburantLite[];
 }
 
-export default function MaintenanceFormModal({
-  isOpen,
-  onClose,
-  onSuccess,
-  initialData,
-  prefill,
-  camions,
-  cartesCarburant,
-}: MaintenanceFormModalProps) {
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [error, setError] = useState("");
+interface LignePiece {
+  key: number;
+  /** Article du stock prélevé ("" = achat direct). */
+  articleId: string;
+  nom: string;
+  quantite: string;
+  prixUnitaire: string;
+  sourcePaiement: string;
+}
 
-  const [formData, setFormData] = useState({
-    camionId: "",
+interface ArticleStockLite {
+  id: number;
+  reference: string;
+  designation: string;
+  unite: string;
+  quantite: number;
+  coutMoyen: number;
+}
+
+interface FormState {
+  camionId: string;
+  reference: string;
+  type: string;
+  statut: string;
+  garage: string;
+  description: string;
+  date: string;
+  dateFin: string;
+  kilometrage: string;
+  mainOeuvreCout: string;
+  mainOeuvreSource: string;
+  carteCarburantId: string;
+}
+
+type Errors = Partial<Record<keyof FormState | "pieces", string>> & { lignes?: Record<number, string> };
+
+const FORM_ID = "form-reparation";
+
+const STATUT_OPTIONS: SelectOption[] = ["en_cours", "terminee", "planifiee", "annulee"].map((value) => ({
+  value,
+  label: STATUTS_REPARATION[value].label,
+  description:
+    value === "terminee"
+      ? "Clôt l'entretien planifié du même type"
+      : value === "annulee"
+        ? "Aucun impact sur le budget"
+        : undefined,
+}));
+
+const SOURCE_OPTIONS: SelectOption[] = Object.entries(SOURCES_PAIEMENT).map(([value, label]) => ({ value, label }));
+
+const toNum = (v: string) => {
+  const n = Number(String(v).replace(",", "."));
+  return Number.isFinite(n) ? n : 0;
+};
+
+export default function MaintenanceFormModal(props: MaintenanceFormModalProps) {
+  if (!props.isOpen) return null;
+  // Monté à chaque ouverture : l'état initial est recalculé à partir des props.
+  return <ReparationForm {...props} />;
+}
+
+function etatInitial(initialData: Reparation | null | undefined, prefill: ReparationPrefill | undefined, camions: CamionLite[]): FormState {
+  if (initialData) {
+    return {
+      camionId: String(initialData.camionId),
+      reference: initialData.reference ?? "",
+      type: initialData.type || "mecanique",
+      statut: initialData.statut || "terminee",
+      garage: initialData.garage ?? "",
+      description: initialData.description ?? "",
+      date: toDateInput(initialData.date) || toDateInput(new Date()),
+      dateFin: toDateInput(initialData.dateFin),
+      kilometrage: initialData.kilometrage ? String(initialData.kilometrage) : "",
+      mainOeuvreCout: initialData.mainOeuvreCout ? String(initialData.mainOeuvreCout) : "",
+      mainOeuvreSource: initialData.mainOeuvreSource ?? "budget_vehicule",
+      carteCarburantId: initialData.carteCarburantId ? String(initialData.carteCarburantId) : "",
+    };
+  }
+  const camionId = prefill?.camionId ? String(prefill.camionId) : "";
+  const kmCamion = camions.find((c) => String(c.id) === camionId)?.kilometrageActuel;
+  const kmInitial = prefill?.kilometrage ?? kmCamion;
+  return {
+    camionId,
     reference: "",
-    type: "mecanique",
-    statut: "planifiee",
+    type: prefill?.type || "mecanique",
+    statut: prefill ? "terminee" : "en_cours",
     garage: "",
-    description: "",
-    date: new Date().toISOString().split("T")[0],
+    description: prefill?.description ?? "",
+    date: toDateInput(new Date()),
     dateFin: "",
-    kilometrage: "",
+    kilometrage: kmInitial ? String(kmInitial) : "",
     mainOeuvreCout: "",
     mainOeuvreSource: "budget_vehicule",
     carteCarburantId: "",
-  });
+  };
+}
 
-  const [pieces, setPieces] = useState<any[]>([
-    { nom: "", quantite: 1, prixUnitaire: 0, sourcePaiement: "budget_vehicule" },
-  ]);
+function ReparationForm({ onClose, onSuccess, initialData, prefill, camions, cartesCarburant }: MaintenanceFormModalProps) {
+  const toast = useToast();
+  const nextKey = React.useRef(1);
+  const newLigne = React.useCallback(
+    (p?: Partial<LignePiece>): LignePiece => ({
+      key: nextKey.current++,
+      articleId: p?.articleId ?? "",
+      nom: p?.nom ?? "",
+      quantite: p?.quantite ?? "1",
+      prixUnitaire: p?.prixUnitaire ?? "",
+      sourcePaiement: p?.sourcePaiement ?? "budget_vehicule",
+    }),
+    []
+  );
 
-  useEffect(() => {
-    if (isOpen) {
-      if (initialData) {
-        setFormData({
-          camionId: String(initialData.camionId),
-          reference: initialData.reference || "",
-          type: initialData.type || "mecanique",
-          statut: initialData.statut || "planifiee",
-          garage: initialData.garage || "",
-          description: initialData.description || "",
-          date: initialData.date ? new Date(initialData.date).toISOString().split("T")[0] : new Date().toISOString().split("T")[0],
-          dateFin: initialData.dateFin ? new Date(initialData.dateFin).toISOString().split("T")[0] : "",
-          kilometrage: initialData.kilometrage ? String(initialData.kilometrage) : "",
-          mainOeuvreCout: initialData.mainOeuvreCout ? String(initialData.mainOeuvreCout) : "",
-          mainOeuvreSource: initialData.mainOeuvreSource || "budget_vehicule",
-          carteCarburantId: initialData.carteCarburantId ? String(initialData.carteCarburantId) : "",
-        });
+  const [form, setForm] = React.useState<FormState>(() => etatInitial(initialData, prefill, camions));
+  const [pieces, setPieces] = React.useState<LignePiece[]>(() =>
+    initialData?.piecesChangees?.length
+      ? initialData.piecesChangees.map((p, i) => ({
+          key: -(i + 1),
+          articleId: p.articleId ? String(p.articleId) : "",
+          nom: p.nom,
+          quantite: String(p.quantite || 1),
+          prixUnitaire: String(p.prixUnitaire ?? 0),
+          sourcePaiement: p.sourcePaiement ?? "budget_vehicule",
+        }))
+      : [{ key: 0, articleId: "", nom: "", quantite: "1", prixUnitaire: "", sourcePaiement: "budget_vehicule" }]
+  );
+  const [errors, setErrors] = React.useState<Errors>({});
+  const [submitting, setSubmitting] = React.useState(false);
 
-        if (initialData.piecesChangees && initialData.piecesChangees.length > 0) {
-          setPieces(
-            initialData.piecesChangees.map((p: any) => ({
+  const isEdit = !!initialData;
+
+  // Articles du magasin : une pièce prise en stock en sort automatiquement.
+  const { data: articlesStock } = useSWR<ArticleStockLite[]>("/api/stock/articles?actif=true", fetcher);
+  const articles = articlesStock ?? [];
+  const articleOptions: SelectOption[] = [
+    { value: "", label: "Achat direct (hors stock)" },
+    ...articles.map((a) => ({
+      value: String(a.id),
+      label: `${a.reference} · ${a.designation}`,
+      description: `En stock : ${nombre(a.quantite, 2)}`,
+      disabled: a.quantite <= 0,
+    })),
+  ];
+  // Quantités déjà prélevées par cette réparation (en modification) : elles restent disponibles.
+  const dejaPreleve = (articleId: string) =>
+    (initialData?.piecesChangees ?? [])
+      .filter((p) => String(p.articleId ?? "") === articleId)
+      .reduce((s, p) => s + (p.quantite || 0), 0);
+
+  const choisirArticle = (key: number, value: string) => {
+    const article = articles.find((a) => String(a.id) === value);
+    setPieces((prev) =>
+      prev.map((p) =>
+        p.key === key
+          ? {
               ...p,
-              quantite: p.quantite || 1,
-              prixUnitaire: p.prixUnitaire || 0,
-              sourcePaiement: p.sourcePaiement || "budget_vehicule",
-            }))
-          );
-        } else {
-          setPieces([{ nom: "", quantite: 1, prixUnitaire: 0, sourcePaiement: "budget_vehicule" }]);
-        }
-      } else {
-        setFormData({
-          camionId: prefill?.camionId ? String(prefill.camionId) : "",
-          reference: `REF-${Math.floor(1000 + Math.random() * 9000)}`,
-          type: prefill?.type || "mecanique",
-          statut: prefill ? "terminee" : "planifiee",
-          garage: "",
-          description: "",
-          date: new Date().toISOString().split("T")[0],
-          dateFin: "",
-          kilometrage: prefill?.kilometrage ? String(prefill.kilometrage) : "",
-          mainOeuvreCout: "",
-          mainOeuvreSource: "budget_vehicule",
-          carteCarburantId: "",
-        });
-        setPieces([{ nom: "", quantite: 1, prixUnitaire: 0, sourcePaiement: "budget_vehicule" }]);
-      }
-      setError("");
-    }
-  }, [isOpen, initialData, prefill]);
-
-  const handleChange = (field: string, value: string) => {
-    setFormData((prev) => ({ ...prev, [field]: value }));
-    if (field === "camionId" && value) {
-      fetch(`/api/camions/${value}`)
-        .then((r) => r.json())
-        .then((camion) => {
-          if (camion?.kilometrageActuel) {
-            setFormData((prev) => ({ ...prev, kilometrage: String(camion.kilometrageActuel) }));
-          }
-        })
-        .catch(() => {});
-    }
-  };
-
-  const handlePieceChange = (index: number, field: string, value: string) => {
-    const newPieces = [...pieces];
-    newPieces[index][field] = value;
-    setPieces(newPieces);
-  };
-
-  const handleAddPiece = () => {
-    setPieces([
-      ...pieces,
-      { nom: "", quantite: 1, prixUnitaire: 0, sourcePaiement: "budget_vehicule" },
-    ]);
-  };
-
-  const handleRemovePiece = (index: number) => {
-    setPieces(pieces.filter((_, i) => i !== index));
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setIsSubmitting(true);
-    setError("");
-
-    // Calcul du coût total
-    const totalPieces = pieces.reduce(
-      (sum, p) => sum + parseInt(p.quantite || 0) * parseFloat(p.prixUnitaire || 0),
-      0
+              articleId: value,
+              nom: article ? article.designation : p.nom,
+              prixUnitaire: article ? String(Math.round(article.coutMoyen)) : p.prixUnitaire,
+            }
+          : p
+      )
     );
-    const mainOeuvreCout = parseFloat(formData.mainOeuvreCout || "0");
-    const coutTotal = totalPieces + mainOeuvreCout;
+  };
+  const camion = camions.find((c) => String(c.id) === form.camionId);
 
-    const payload = {
-      ...formData,
-      cout: coutTotal,
-      piecesChangees: pieces.filter((p) => p.nom.trim() !== ""),
-    };
+  const set = <K extends keyof FormState>(field: K, value: FormState[K]) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+    if (errors[field]) setErrors((prev) => ({ ...prev, [field]: undefined }));
+  };
 
-    const url = initialData ? `/api/reparations/${initialData.id}` : "/api/reparations";
-    const method = initialData ? "PUT" : "POST";
-
+  const onCamionChange = async (value: string) => {
+    set("camionId", value);
+    if (!value) return;
+    const local = camions.find((c) => String(c.id) === value)?.kilometrageActuel;
+    if (typeof local === "number") {
+      setForm((prev) => ({ ...prev, kilometrage: local ? String(local) : prev.kilometrage }));
+      return;
+    }
     try {
-      const res = await fetch(url, {
-        method,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || "Une erreur est survenue");
-      }
-
-      onSuccess();
-    } catch (err: any) {
-      setError(err.message);
-    } finally {
-      setIsSubmitting(false);
+      const c = await api.get<CamionLite>(`/api/camions/${value}`);
+      if (c?.kilometrageActuel) setForm((prev) => ({ ...prev, kilometrage: String(c.kilometrageActuel) }));
+    } catch {
+      // Le kilométrage reste à saisir manuellement.
     }
   };
 
-  const paymentOptions = [
-    { value: "budget_vehicule", label: "Budget Véhicule" },
-    { value: "carte_carburant", label: "Carte Carburant" },
-    { value: "especes", label: "Espèces" },
-  ];
+  const updatePiece = (key: number, field: keyof Omit<LignePiece, "key">, value: string) => {
+    setPieces((prev) => prev.map((p) => (p.key === key ? { ...p, [field]: value } : p)));
+    if (errors.lignes?.[key]) {
+      setErrors((prev) => {
+        const lignes = { ...prev.lignes };
+        delete lignes[key];
+        return { ...prev, lignes };
+      });
+    }
+  };
 
-  const typeOptions = [
-    { value: "mecanique", label: "Mécanique" },
-    { value: "pneus", label: "Pneus" },
-    { value: "vidange", label: "Vidange" },
-    { value: "carrosserie", label: "Carrosserie" },
-    { value: "electricite", label: "Électricité" },
-    { value: "autre", label: "Autre" },
-  ];
+  /* ---------------------------- Totaux en direct --------------------------- */
+  const lignesRemplies = pieces.filter((p) => p.nom.trim() !== "");
+  const totalPiecesValue = lignesRemplies.reduce((s, p) => s + toNum(p.quantite) * toNum(p.prixUnitaire), 0);
+  const mainOeuvre = toNum(form.mainOeuvreCout);
+  const total = totalPiecesValue + mainOeuvre;
 
-  const statusOptions = [
-    { value: "planifiee", label: "Planifiée" },
-    { value: "en_cours", label: "En Cours" },
-    { value: "terminee", label: "Terminée" },
-    { value: "annulee", label: "Annulée" },
-  ];
+  const parSource: Record<string, number> = {};
+  if (mainOeuvre > 0) parSource[form.mainOeuvreSource] = (parSource[form.mainOeuvreSource] ?? 0) + mainOeuvre;
+  for (const p of lignesRemplies) {
+    const montant = toNum(p.quantite) * toNum(p.prixUnitaire);
+    if (montant > 0) parSource[p.sourcePaiement] = (parSource[p.sourcePaiement] ?? 0) + montant;
+  }
+  const montantCarte = parSource.carte_carburant ?? 0;
+  const carteRequise = montantCarte > 0 && form.statut !== "annulee";
 
-  const showCarteCarburantGlobal = formData.mainOeuvreSource === "carte_carburant" || pieces.some(p => p.sourcePaiement === "carte_carburant");
+  /* ------------------------------- Validation ------------------------------ */
+  const valider = (): Errors => {
+    const e: Errors = {};
+    if (!form.camionId) e.camionId = "Choisissez le camion.";
+    if (!form.type) e.type = "Choisissez le type d'intervention.";
+    if (!form.garage.trim()) e.garage = "Indiquez le garage ou le prestataire.";
+    if (!form.description.trim()) e.description = "Décrivez l'intervention.";
+    if (!form.date) e.date = "Indiquez la date de début.";
+    if (form.dateFin && form.date && form.dateFin < form.date) e.dateFin = "La date de fin précède la date de début.";
+    if (form.kilometrage && (!Number.isInteger(toNum(form.kilometrage)) || toNum(form.kilometrage) < 0)) {
+      e.kilometrage = "Kilométrage entier et positif attendu.";
+    }
+    if (form.mainOeuvreCout && toNum(form.mainOeuvreCout) < 0) e.mainOeuvreCout = "Montant positif attendu.";
+    const lignes: Record<number, string> = {};
+    for (const p of pieces) {
+      const vide = !p.nom.trim() && !p.prixUnitaire && (p.quantite === "" || p.quantite === "1");
+      if (vide) continue;
+      if (!p.nom.trim()) lignes[p.key] = "Désignation manquante.";
+      else if (!Number.isInteger(toNum(p.quantite)) || toNum(p.quantite) < 1) lignes[p.key] = "Quantité entière d'au moins 1.";
+      else if (p.prixUnitaire === "" || toNum(p.prixUnitaire) < 0) lignes[p.key] = "Prix unitaire manquant.";
+      else if (p.articleId) {
+        const article = articles.find((a) => String(a.id) === p.articleId);
+        const disponible = (article?.quantite ?? 0) + dejaPreleve(p.articleId);
+        const demande = pieces.filter((x) => x.articleId === p.articleId).reduce((s, x) => s + toNum(x.quantite), 0);
+        if (article && demande > disponible) lignes[p.key] = `Stock insuffisant : ${nombre(disponible, 2)} disponible(s).`;
+      }
+    }
+    if (Object.keys(lignes).length) e.lignes = lignes;
+    if (carteRequise && !form.carteCarburantId) e.carteCarburantId = "Choisissez la carte carburant débitée.";
+    return e;
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const e = valider();
+    if (Object.keys(e).length > 0) {
+      setErrors(e);
+      toast.error("Formulaire incomplet", "Corrigez les champs signalés.");
+      return;
+    }
+    setSubmitting(true);
+    const payload = {
+      camionId: Number(form.camionId),
+      reference: form.reference.trim() || null,
+      type: form.type,
+      statut: form.statut,
+      garage: form.garage.trim(),
+      description: form.description.trim(),
+      date: form.date,
+      dateFin: form.dateFin || null,
+      kilometrage: form.kilometrage ? Math.round(toNum(form.kilometrage)) : 0,
+      mainOeuvreCout: mainOeuvre,
+      mainOeuvreSource: form.mainOeuvreSource,
+      carteCarburantId: carteRequise ? Number(form.carteCarburantId) : null,
+      piecesChangees: lignesRemplies.map((p) => ({
+        nom: p.nom.trim(),
+        quantite: Math.round(toNum(p.quantite)),
+        prixUnitaire: toNum(p.prixUnitaire),
+        sourcePaiement: p.sourcePaiement,
+        articleId: p.articleId ? Number(p.articleId) : null,
+      })),
+    };
+    try {
+      const saved = isEdit
+        ? await api.put<Reparation>(`/api/reparations/${initialData!.id}`, payload)
+        : await api.post<Reparation>("/api/reparations", payload);
+      onSuccess(saved);
+    } catch (err) {
+      toast.error("Enregistrement impossible", err instanceof Error ? err.message : undefined);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  /* -------------------------------- Options -------------------------------- */
+  const camionOptions: SelectOption[] = camions.map((c) => ({
+    value: String(c.id),
+    label: c.immatriculation,
+    description: [c.marque, c.modele].filter(Boolean).join(" ") || undefined,
+  }));
+  const typeOptions: SelectOption[] = Object.entries(TYPES_REPARATION).map(([value, label]) => ({ value, label }));
+  if (form.type && !TYPES_REPARATION[form.type]) typeOptions.push({ value: form.type, label: libelleType(form.type) });
+  const carteOptions: SelectOption[] = cartesCarburant.map((c) => ({
+    value: String(c.id),
+    label: c.numeroCarte,
+    description: `Solde : ${fcfa(c.solde)}${c.statut && c.statut !== "actif" ? ` · ${c.statut}` : ""}`,
+    disabled: !!c.statut && c.statut !== "actif" && String(c.id) !== form.carteCarburantId,
+  }));
+
+  const kmActuel = camion?.kilometrageActuel;
+  const titre = isEdit ? `Modifier la réparation ${initialData!.reference || ""}`.trim() : "Nouvelle réparation";
 
   return (
     <Modal
-      isOpen={isOpen}
+      isOpen
       onClose={onClose}
-      title={initialData ? "Modifier l'intervention" : "Nouvelle intervention"}
+      preventClose={submitting}
       size="xl"
-    >
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {error && (
-          <div className="p-3 bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 rounded-xl text-sm font-semibold">
-            {error}
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {/* Colonne de Gauche */}
-          <div className="space-y-4">
-            <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-              <h3 className="text-[9px] font-black uppercase tracking-widest text-slate-400">Informations Principales</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <Select
-                  label="Camion *"
-                  placeholder="Sélectionner un véhicule"
-                  value={formData.camionId}
-                  onChange={(value) => handleChange("camionId", value)}
-                  options={camions.map((c) => ({
-                    value: String(c.id),
-                    label: c.immatriculation,
-                  }))}
-                  required
-                />
-                <Input
-                  label="Référence"
-                  value={formData.reference}
-                  onChange={(e) => handleChange("reference", e.target.value)}
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-4">
-                <Select
-                  label="Type d'intervention *"
-                  value={formData.type}
-                  onChange={(value) => handleChange("type", value)}
-                  options={typeOptions}
-                  required
-                />
-                <Select
-                  label="Statut *"
-                  value={formData.statut}
-                  onChange={(value) => handleChange("statut", value)}
-                  options={statusOptions}
-                  required
-                />
-              </div>
-            </div>
-
-            <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-              <h3 className="text-[9px] font-black uppercase tracking-widest text-slate-400">Planning & Véhicule</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <Input
-                  label="Date de début *"
-                  type="date"
-                  value={formData.date}
-                  onChange={(e) => handleChange("date", e.target.value)}
-                  required
-                />
-                <Input
-                  label="Date de fin"
-                  type="date"
-                  value={formData.dateFin}
-                  onChange={(e) => handleChange("dateFin", e.target.value)}
-                />
-              </div>
-              <Input
-                label="Kilométrage du véhicule *"
-                type="number"
-                value={formData.kilometrage}
-                onChange={(e) => handleChange("kilometrage", e.target.value)}
-                required
-              />
-            </div>
-          </div>
-
-          {/* Colonne de Droite */}
-          <div className="space-y-4">
-            <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-              <h3 className="text-[9px] font-black uppercase tracking-widest text-slate-400">Prestataire & Notes</h3>
-              <Input
-                label="Garage / Prestataire *"
-                value={formData.garage}
-                onChange={(e) => handleChange("garage", e.target.value)}
-                required
-              />
-              <Textarea
-                label="Description / Détails de l'intervention *"
-                value={formData.description}
-                onChange={(e) => handleChange("description", e.target.value)}
-                required
-              />
-            </div>
-
-            <div className="p-4 bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm space-y-4">
-              <h3 className="text-[9px] font-black uppercase tracking-widest text-slate-400">Main d'Œuvre</h3>
-              <div className="grid grid-cols-2 gap-4">
-                <Input
-                  label="Coût (F)"
-                  type="number"
-                  value={formData.mainOeuvreCout}
-                  onChange={(e) => handleChange("mainOeuvreCout", e.target.value)}
-                />
-                <Select
-                  label="Source Paiement"
-                  value={formData.mainOeuvreSource}
-                  onChange={(value) => handleChange("mainOeuvreSource", value)}
-                  options={paymentOptions}
-                />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div className="flex justify-between items-center">
-            <h3 className="text-[9px] font-black uppercase tracking-widest text-slate-400">Pièces Changées / Fournitures</h3>
-            <button
-              type="button"
-              className="text-xs text-fleet-blue font-bold hover:underline"
-              onClick={handleAddPiece}
-            >
-              + Ajouter une pièce
-            </button>
-          </div>
-
-          {pieces.map((piece, index) => (
-            <div key={index} className="p-3 bg-white dark:bg-slate-900 border border-slate-100 dark:border-slate-700 rounded-2xl shadow-sm flex flex-wrap gap-3 items-end">
-              <div className="flex-1 min-w-[200px]">
-                <Input
-                  label="Nom de la pièce"
-                  value={piece.nom}
-                  onChange={(e) => handlePieceChange(index, "nom", e.target.value)}
-                  placeholder="Ex: Filtre à huile"
-                />
-              </div>
-              <div className="w-24">
-                <Input
-                  label="Qté"
-                  type="number"
-                  value={piece.quantite}
-                  onChange={(e) => handlePieceChange(index, "quantite", e.target.value)}
-                />
-              </div>
-              <div className="w-32">
-                <Input
-                  label="Prix Unitaire"
-                  type="number"
-                  value={piece.prixUnitaire}
-                  onChange={(e) => handlePieceChange(index, "prixUnitaire", e.target.value)}
-                />
-              </div>
-              <div className="w-48">
-                <Select
-                  label="Source Paiement"
-                  value={piece.sourcePaiement}
-                  onChange={(value) => handlePieceChange(index, "sourcePaiement", value)}
-                  options={paymentOptions}
-                />
-              </div>
-              {pieces.length > 1 && (
-                <button
-                  type="button"
-                  className="p-2 text-red-500 hover:bg-red-50 rounded-lg mb-0.5"
-                  onClick={() => handleRemovePiece(index)}
-                >
-                  <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-
-        {showCarteCarburantGlobal && (
-          <div className="p-4 bg-fleet-blue/5 border border-fleet-blue/20 rounded-2xl shadow-sm">
-            <Select
-              label="Sélectionner la Carte Carburant utilisée *"
-              value={formData.carteCarburantId}
-              onChange={(value) => handleChange("carteCarburantId", value)}
-              options={cartesCarburant.map((c) => ({
-                value: String(c.id),
-                label: `${c.numeroCarte} (Solde: ${c.solde} F)`,
-              }))}
-            />
-            <p className="text-xs text-fleet-blue mt-1">
-              Obligatoire car au moins un élément (Main d'œuvre ou Pièce) utilise la carte carburant comme moyen de paiement.
-            </p>
-          </div>
-        )}
-
-        <div className="flex justify-end gap-3 pt-4 border-t border-slate-100 dark:border-slate-700">
-          <Button type="button" variant="ghost" onClick={onClose}>
+      title={titre}
+      description={
+        isEdit
+          ? "Les montants sont recalculés et le budget du véhicule est mis à jour."
+          : "Pièces, main d'œuvre et kilométrage au moment de l'intervention."
+      }
+      footer={
+        <>
+          <Button type="button" variant="secondary" onClick={onClose} disabled={submitting}>
             Annuler
           </Button>
-          <Button type="submit" loading={isSubmitting}>
-            {initialData ? "Mettre à jour" : "Enregistrer l'intervention"}
+          <Button type="submit" form={FORM_ID} loading={submitting}>
+            {isEdit ? "Enregistrer les modifications" : "Enregistrer la réparation"}
           </Button>
+        </>
+      }
+    >
+      <form id={FORM_ID} onSubmit={handleSubmit} noValidate className="space-y-6">
+        <Section title="Intervention">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Select
+              label="Camion *"
+              placeholder="Choisir un camion"
+              value={form.camionId}
+              onChange={onCamionChange}
+              options={camionOptions}
+              error={errors.camionId}
+              disabled={isEdit}
+              hint={isEdit ? "Le camion d'une réparation enregistrée ne peut pas être changé." : undefined}
+            />
+            <Select
+              label="Type d'intervention *"
+              value={form.type}
+              onChange={(v) => set("type", v)}
+              options={typeOptions}
+              error={errors.type}
+            />
+            <Input
+              label="Garage ou prestataire *"
+              value={form.garage}
+              onChange={(e) => set("garage", e.target.value)}
+              error={errors.garage}
+              placeholder="Ex. Garage Ouédraogo, Ouaga 2000"
+              maxLength={200}
+            />
+            <Input
+              label="Référence"
+              value={form.reference}
+              onChange={(e) => set("reference", e.target.value)}
+              placeholder="N° de facture ou de bon"
+              hint="Facultatif"
+              maxLength={100}
+            />
+            <div className="sm:col-span-2">
+              <Textarea
+                label="Description *"
+                value={form.description}
+                onChange={(e) => set("description", e.target.value)}
+                error={errors.description}
+                placeholder="Travaux réalisés, panne constatée…"
+                rows={3}
+                maxLength={5000}
+              />
+            </div>
+          </div>
+        </Section>
+
+        <Divider />
+
+        <Section title="Dates, kilométrage et statut">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Input label="Date de début *" type="date" value={form.date} onChange={(e) => set("date", e.target.value)} error={errors.date} />
+            <Input
+              label="Date de fin"
+              type="date"
+              value={form.dateFin}
+              min={form.date || undefined}
+              onChange={(e) => set("dateFin", e.target.value)}
+              error={errors.dateFin}
+            />
+            <Input
+              label="Kilométrage"
+              type="number"
+              inputMode="numeric"
+              min={0}
+              step={1}
+              suffix="km"
+              value={form.kilometrage}
+              onChange={(e) => set("kilometrage", e.target.value)}
+              error={errors.kilometrage}
+              hint={typeof kmActuel === "number" ? `Compteur actuel : ${formatKm(kmActuel)}` : undefined}
+            />
+            <Select label="Statut *" value={form.statut} onChange={(v) => set("statut", v)} options={STATUT_OPTIONS} />
+          </div>
+        </Section>
+
+        <Divider />
+
+        <Section
+          title="Pièces changées"
+          description={
+            articles.length > 0
+              ? "Choisissez un article du magasin pour le sortir du stock automatiquement. Les lignes sans désignation sont ignorées."
+              : "Les lignes sans désignation sont ignorées."
+          }
+          action={
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Plus />}
+              onClick={() => setPieces((prev) => [...prev, newLigne()])}
+            >
+              Ajouter une pièce
+            </Button>
+          }
+        >
+          <div className="space-y-3">
+            <div className="hidden grid-cols-12 gap-2 px-0.5 text-xs font-medium text-slate-500 dark:text-slate-400 sm:grid">
+              <span className="col-span-4">Désignation</span>
+              <span className="col-span-1 text-right">Qté</span>
+              <span className="col-span-2 text-right">Prix unitaire</span>
+              <span className="col-span-2 text-right">Total</span>
+              <span className="col-span-2">Payé par</span>
+              <span className="col-span-1" />
+            </div>
+            {pieces.map((p, index) => {
+              const ligneTotal = toNum(p.quantite) * toNum(p.prixUnitaire);
+              const err = errors.lignes?.[p.key];
+              return (
+                <div
+                  key={p.key}
+                  className="rounded-lg border border-slate-200 p-3 dark:border-slate-800 sm:border-0 sm:p-0"
+                >
+                  {articles.length > 0 && (
+                    <div className="mb-2">
+                      <Select
+                        value={p.articleId}
+                        onChange={(v) => choisirArticle(p.key, v)}
+                        options={articleOptions}
+                        placeholder="Achat direct (hors stock)"
+                        searchable
+                      />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-12 items-center gap-2">
+                    <div className="col-span-12 sm:col-span-4">
+                      <Input
+                        aria-label={`Désignation de la pièce ${index + 1}`}
+                        value={p.nom}
+                        onChange={(e) => updatePiece(p.key, "nom", e.target.value)}
+                        placeholder="Ex. Filtre à huile"
+                        maxLength={200}
+                      />
+                    </div>
+                    <div className="col-span-3 sm:col-span-1">
+                      <Input
+                        aria-label="Quantité"
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        step={1}
+                        value={p.quantite}
+                        onChange={(e) => updatePiece(p.key, "quantite", e.target.value)}
+                        className="text-right tabular"
+                      />
+                    </div>
+                    <div className="col-span-5 sm:col-span-2">
+                      <Input
+                        aria-label="Prix unitaire"
+                        type="number"
+                        inputMode="decimal"
+                        min={0}
+                        value={p.prixUnitaire}
+                        onChange={(e) => updatePiece(p.key, "prixUnitaire", e.target.value)}
+                        placeholder="0"
+                        suffix="F"
+                        className="text-right tabular"
+                      />
+                    </div>
+                    <p className="tabular col-span-4 text-right text-sm font-medium text-slate-900 dark:text-slate-100 sm:col-span-2">
+                      {fcfa(ligneTotal)}
+                    </p>
+                    <div className="col-span-10 sm:col-span-2">
+                      <NativeSelect
+                        aria-label="Payé par"
+                        value={p.sourcePaiement}
+                        onChange={(v) => updatePiece(p.key, "sourcePaiement", v)}
+                        options={SOURCE_OPTIONS}
+                        className="w-full"
+                      />
+                    </div>
+                    <div className="col-span-2 flex justify-end sm:col-span-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Retirer la pièce ${index + 1}`}
+                        onClick={() =>
+                          setPieces((prev) => (prev.length > 1 ? prev.filter((x) => x.key !== p.key) : [newLigne()]))
+                        }
+                        icon={<Trash2 />}
+                      />
+                    </div>
+                  </div>
+                  {err && <p className="mt-1 text-xs text-red-600 dark:text-red-400">{err}</p>}
+                </div>
+              );
+            })}
+          </div>
+        </Section>
+
+        <Divider />
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <Section title="Main d'œuvre">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <Input
+                label="Montant"
+                type="number"
+                inputMode="decimal"
+                min={0}
+                suffix="F"
+                value={form.mainOeuvreCout}
+                onChange={(e) => set("mainOeuvreCout", e.target.value)}
+                error={errors.mainOeuvreCout}
+                placeholder="0"
+              />
+              <Select
+                label="Payé par"
+                value={form.mainOeuvreSource}
+                onChange={(v) => set("mainOeuvreSource", v)}
+                options={SOURCE_OPTIONS}
+              />
+              {carteRequise && (
+                <div className="sm:col-span-2">
+                  <Select
+                    label="Carte carburant débitée *"
+                    placeholder="Choisir la carte"
+                    value={form.carteCarburantId}
+                    onChange={(v) => set("carteCarburantId", v)}
+                    options={carteOptions}
+                    error={errors.carteCarburantId}
+                    hint={`${fcfa(montantCarte)} seront débités de cette carte.`}
+                  />
+                </div>
+              )}
+            </div>
+          </Section>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 dark:border-slate-800 dark:bg-slate-800/40">
+            <SummaryRow label={`Pièces (${lignesRemplies.length})`} value={fcfa(totalPiecesValue)} />
+            <SummaryRow label="Main d'œuvre" value={fcfa(mainOeuvre)} />
+            {Object.entries(parSource).length > 1 &&
+              Object.entries(parSource).map(([source, montant]) => (
+                <SummaryRow key={source} label={<span className="pl-3">dont {SOURCES_PAIEMENT[source]?.toLowerCase() ?? source}</span>} value={fcfa(montant)} />
+              ))}
+            <SummaryRow label="Coût total" value={fcfa(total)} emphasis />
+            {form.statut === "annulee" && (
+              <p className="pt-1 text-xs text-slate-500 dark:text-slate-400">Réparation annulée : aucun montant n&apos;est imputé.</p>
+            )}
+          </div>
         </div>
       </form>
     </Modal>

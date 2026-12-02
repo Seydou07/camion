@@ -2,38 +2,37 @@ import { prisma } from "./prisma";
 import { getServerSession } from "next-auth/next";
 import { authOptions } from "./auth";
 
+/**
+ * Journalise une action. Ne lève jamais d'erreur (l'historique ne doit pas
+ * faire échouer l'opération métier).
+ * @param userId identifiant de l'auteur s'il est déjà connu (évite une relecture de session)
+ */
 export async function logHistory(
   action: "create" | "update" | "delete",
   entity: string,
   entityId?: number,
-  details?: string
+  details?: string,
+  userId?: number | null
 ) {
   try {
-    const session = await getServerSession(authOptions);
-    const userId = session?.user?.id ? parseInt(session.user.id as string) : null;
+    let uid: number | null = userId ?? null;
+    if (uid === null) {
+      const session = await getServerSession(authOptions);
+      const raw = (session?.user as { id?: string } | undefined)?.id;
+      const parsed = raw ? parseInt(raw, 10) : NaN;
+      uid = Number.isInteger(parsed) ? parsed : null;
+    }
 
     await prisma.historyLog.create({
       data: {
         action,
         entity,
         entityId,
-        details,
-        userId,
+        details: details?.slice(0, 2000),
+        userId: uid,
       },
     });
   } catch (error) {
     console.error("Erreur lors de l'historisation :", error);
   }
-}
-
-export async function checkRole(requiredRole: "admin" | "gestionnaire" = "gestionnaire") {
-  const session = await getServerSession(authOptions);
-  if (!session?.user) {
-    return { authorized: false, user: null };
-  }
-
-  const userRole = (session.user as any).role;
-  const authorized = requiredRole === "gestionnaire" ? true : userRole === "admin";
-
-  return { authorized, user: session.user, role: userRole };
 }

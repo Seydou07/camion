@@ -1,23 +1,37 @@
 import { NextRequest, NextResponse } from "next/server";
-import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { signerUrlsStockage } from "@/lib/storage";
 import { logHistory } from "@/lib/history";
-import { validateBudgetCamion, recalculerBudgetCamion } from "@/lib/budget-server";
-import { canWrite } from "@/lib/rbac";
+import {
+  avancerKilometrage,
+  recalculerBudgetCamion,
+  recalculerTotauxCarburant,
+  validateBudgetCamion,
+} from "@/lib/budget-server";
+import { formatMontant } from "@/lib/format";
+import {
+  ApiError,
+  TYPES_MOUVEMENT,
+  handleApiError,
+  optDate,
+  optEnum,
+  optInt,
+  optNumber,
+  optString,
+  parseId,
+  readJsonObject,
+  reqNumber,
+  requireWrite,
+  safeFileUrl,
+} from "@/lib/api";
 
-function toNumber(value: unknown) {
-  if (value === null || value === undefined || value === "") return null;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : null;
-}
+const MONTANT_MAX = 100_000_000;
 
-type ReceiptPayload = {
-  url: string;
-  fileName?: string | null;
-  mimeType?: string | null;
-  size?: number | null;
-  montantRecu?: number | null;
-  commentaire?: string | null;
+const LIBELLES: Record<string, string> = {
+  PREVISION: "Prévision",
+  COMPLEMENT: "Complément",
+  DEPENSE: "Dépense",
+  AJUSTEMENT: "Ajustement",
 };
 
 // POST /api/carburant/[id]/mouvements - Ajouter un mouvement à un dossier
@@ -25,189 +39,146 @@ export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id: idParam } = await params;
   try {
-    const canEdit = await canWrite();
-    if (!canEdit) {
-      return NextResponse.json({ error: "Non autorisé : opération réservée aux administrateurs et gestionnaires" }, { status: 403 });
-    }
+    const auth = await requireWrite();
+    if (auth instanceof NextResponse) return auth;
 
-    const carburantId = parseInt(idParam);
-    if (isNaN(carburantId)) {
-      return NextResponse.json({ error: "ID de dossier invalide" }, { status: 400 });
-    }
+    const { id: idParam } = await params;
+    const carburantId = parseId(idParam, "ID de dossier");
 
-    const body = await request.json();
-    const {
-      typeOperation,
-      montant,
-      commentaire,
-      recuUrl,
-      recuUrls,
-      stationService,
-      numeroTicket,
-      dateOperation,
-      kilometrage,
-      litres,
-      prixLitre,
-      receipts,
-    } = body;
-
-    if (!typeOperation || montant === undefined) {
+    const body = await readJsonObject(request);
+    const typeOperation = optEnum(body.typeOperation, TYPES_MOUVEMENT, "Type d'opération");
+    if (!typeOperation || body.montant === undefined) {
       return NextResponse.json(
         { error: "typeOperation et montant sont requis" },
         { status: 400 }
       );
     }
 
-    const montantFloat = parseFloat(montant);
-    const hasReceipts = Array.isArray(receipts) && receipts.length > 0;
-    if (isNaN(montantFloat) || (montantFloat <= 0 && !hasReceipts)) {
+    // AJUSTEMENT : correction signée (≠ 0, bornée) ; autres types : montant ≥ 0.
+    const montantFloat =
+      typeOperation === "AJUSTEMENT"
+        ? reqNumber(body.montant, "Montant", { min: -MONTANT_MAX, max: MONTANT_MAX })
+        : reqNumber(body.montant, "Montant", { min: 0, max: MONTANT_MAX });
+    if (typeOperation === "AJUSTEMENT" && montantFloat === 0) {
+      throw new ApiError("Un ajustement doit avoir un montant non nul");
+    }
+    const montantRecuDefaut = Math.abs(montantFloat);
+    const kilometrage = optInt(body.kilometrage, "Kilométrage", { min: 0 });
+    const litres = optNumber(body.litres, "Litres", { min: 0, max: 100000 });
+    const prixLitre = optNumber(body.prixLitre, "Prix du litre", { min: 0, max: 100000 });
+    const dateOperation = optDate(body.dateOperation, "Date de l'opération") ?? new Date();
+    const commentaire = optString(body.commentaire, 2000);
+
+    // Reçus : uniquement des fichiers téléversés via l'application (pas d'URL arbitraire).
+    type Recu = {
+      cheminImage: string;
+      nomFichier: string | null;
+      mimeType: string | null;
+      tailleOctets: number | null;
+      montantRecu: number;
+      commentaire: string;
+    };
+    const defaut = "Reçu ajouté à la création du mouvement";
+    let recus: Recu[] = [];
+    if (Array.isArray(body.receipts) && body.receipts.length > 0) {
+      if (body.receipts.length > 20) throw new ApiError("20 reçus maximum par mouvement");
+      recus = (body.receipts as Record<string, unknown>[])
+        .filter((r) => r && typeof r.url === "string" && r.url.trim() !== "")
+        .map((r) => ({
+          cheminImage: safeFileUrl(r.url, "Reçu"),
+          nomFichier: optString(r.fileName, 200),
+          mimeType: optString(r.mimeType, 100),
+          tailleOctets: optInt(r.size, "Taille du reçu", { min: 0 }),
+          montantRecu: optNumber(r.montantRecu, "Montant du reçu", { min: 0 }) ?? montantRecuDefaut,
+          commentaire: optString(r.commentaire, 500) || defaut,
+        }));
+    } else {
+      if (typeof body.recuUrl === "string" && body.recuUrl.trim() !== "") {
+        recus.push({
+          cheminImage: safeFileUrl(body.recuUrl, "Reçu"),
+          nomFichier: optString(body.recuName, 200),
+          mimeType: optString(body.recuMimeType, 100),
+          tailleOctets: optInt(body.recuSize, "Taille du reçu", { min: 0 }),
+          montantRecu: montantRecuDefaut,
+          commentaire: defaut,
+        });
+      }
+      if (Array.isArray(body.recuUrls)) {
+        for (const url of body.recuUrls.slice(0, 20)) {
+          if (typeof url !== "string" || url.trim() === "") continue;
+          recus.push({
+            cheminImage: safeFileUrl(url, "Reçu"),
+            nomFichier: null,
+            mimeType: null,
+            tailleOctets: null,
+            montantRecu: montantRecuDefaut,
+            commentaire: defaut,
+          });
+        }
+      }
+    }
+
+    if (typeOperation !== "AJUSTEMENT" && montantFloat <= 0 && recus.length === 0) {
       return NextResponse.json(
         { error: "Le montant doit être un nombre positif" },
         { status: 400 }
       );
     }
 
-    // Récupérer le dossier
-    const dossier = await prisma.carburant.findUnique({
-      where: { id: carburantId },
-      include: { camion: true },
-    });
+    const { mouvement, camionId, immatriculation } = await prisma.$transaction(async (tx) => {
+      const dossier = await tx.carburant.findUnique({
+        where: { id: carburantId },
+        include: { camion: { select: { immatriculation: true } } },
+      });
+      if (!dossier) throw new ApiError("Dossier introuvable", 404);
 
-    if (!dossier) {
-      return NextResponse.json({ error: "Dossier introuvable" }, { status: 404 });
-    }
+      // Les prévisions ne consomment pas le budget : seules les opérations réelles sont contrôlées.
+      if (typeOperation !== "PREVISION" && montantFloat > 0) {
+        const budgetCheck = await validateBudgetCamion(dossier.camionId, montantFloat, tx);
+        if (!budgetCheck.ok) throw new ApiError(budgetCheck.error);
+      }
 
-    // Vérifier le budget
-    const budgetCheck = await validateBudgetCamion(dossier.camionId, montantFloat);
-    if (!budgetCheck.ok) {
-      return NextResponse.json({ error: budgetCheck.error }, { status: 400 });
-    }
-
-    // Créer le mouvement avec transaction
-    const normalizedReceipts =
-      Array.isArray(receipts) && receipts.length > 0
-        ? (receipts as ReceiptPayload[])
-            .filter((receipt) => typeof receipt?.url === "string" && receipt.url.trim() !== "")
-            .map((receipt) => ({
-              cheminImage: receipt.url,
-              nomFichier: receipt.fileName || null,
-              mimeType: receipt.mimeType || null,
-              tailleOctets: toNumber(receipt.size),
-              montantRecu: toNumber(receipt.montantRecu) ?? montantFloat,
-              commentaire: receipt.commentaire || "Reçu ajouté à la création du mouvement",
-            }))
-        : [
-            ...(
-              typeof recuUrl === "string" && recuUrl.trim() !== ""
-                ? [
-                    {
-                      cheminImage: recuUrl,
-                      nomFichier: body.recuName || null,
-                      mimeType: body.recuMimeType || null,
-                      tailleOctets: toNumber(body.recuSize),
-                      montantRecu: montantFloat,
-                      commentaire: "Reçu ajouté à la création du mouvement",
-                    },
-                  ]
-                : []
-            ),
-            ...(
-              Array.isArray(recuUrls)
-                ? recuUrls
-                    .filter((url) => typeof url === "string" && url.trim() !== "")
-                    .map((url) => ({
-                      cheminImage: url,
-                      nomFichier: null,
-                      mimeType: null,
-                      tailleOctets: null,
-                      montantRecu: montantFloat,
-                      commentaire: "Reçu ajouté à la création du mouvement",
-                    }))
-                : []
-            ),
-          ];
-
-    const resultat = await prisma.$transaction(async (tx) => {
-      // 1. Créer le mouvement
-      const mouvement = await tx.mouvementCarburant.create({
+      const created = await tx.mouvementCarburant.create({
         data: {
           carburantId,
           typeOperation,
           montant: montantFloat,
-          stationService: stationService || null,
-          numeroTicket: numeroTicket || null,
-          kilometrage: toNumber(kilometrage),
-          litres: toNumber(litres),
-          prixLitre: toNumber(prixLitre),
-          commentaire: commentaire || null,
-          dateOperation: dateOperation ? new Date(dateOperation) : new Date(),
+          stationService: optString(body.stationService, 150),
+          numeroTicket: optString(body.numeroTicket, 100),
+          kilometrage,
+          litres,
+          prixLitre,
+          commentaire,
+          dateOperation,
+          utilisateurId: auth.userId,
+          recus: recus.length > 0 ? { create: recus } : undefined,
         },
-        include: {
-          recus: true,
-        },
-      });
-
-      // 2. Ajouter les reçus si fournis
-      if (normalizedReceipts.length > 0) {
-        await Promise.all(
-          normalizedReceipts.map((receipt) =>
-            tx.recuCarburant.create({
-              data: {
-                mouvementId: mouvement.id,
-                cheminImage: receipt.cheminImage,
-                nomFichier: receipt.nomFichier,
-                mimeType: receipt.mimeType,
-                tailleOctets: receipt.tailleOctets,
-                montantRecu: receipt.montantRecu,
-                commentaire: receipt.commentaire,
-              },
-            })
-          )
-        );
-      }
-
-      // 3. Mettre à jour les totaux du dossier
-      const updateData: Prisma.CarburantUpdateInput = {};
-      if (typeOperation === "COMPLEMENT") {
-        updateData.totalComplements = { increment: montantFloat };
-      } else if (typeOperation === "DEPENSE") {
-        updateData.totalDepenses = { increment: montantFloat };
-      }
-      if (normalizedReceipts.length > 0) {
-        updateData.totalRecuValide = {
-          increment: normalizedReceipts.reduce((sum, receipt) => sum + receipt.montantRecu, 0),
-        };
-      }
-
-      await tx.carburant.update({
-        where: { id: carburantId },
-        data: updateData,
-      });
-
-      return tx.mouvementCarburant.findUnique({
-        where: { id: mouvement.id },
         include: { recus: true },
       });
-    });
 
-    // 4. Recalculer le budget du camion (hors transaction pour éviter les verrous longs)
-    await recalculerBudgetCamion(dossier.camionId);
+      // Totaux recalculés depuis les mouvements (source de vérité), dans la transaction.
+      await recalculerTotauxCarburant(carburantId, tx);
+      await avancerKilometrage(dossier.camionId, kilometrage, tx);
+      await recalculerBudgetCamion(dossier.camionId, tx);
+
+      return {
+        mouvement: created,
+        camionId: dossier.camionId,
+        immatriculation: dossier.camion?.immatriculation || "",
+      };
+    });
 
     await logHistory(
       "create",
       "carburant",
       carburantId,
-      `${typeOperation === "COMPLEMENT" ? "Complément" : "Dépense"} carburant de ${montantFloat} F (camion ${dossier.camion?.immatriculation || ""})`
+      `${LIBELLES[typeOperation]} carburant de ${formatMontant(montantFloat)} (camion ${immatriculation}, #${camionId})`,
+      auth.userId
     );
 
-    return NextResponse.json(resultat, { status: 201 });
+    return NextResponse.json(await signerUrlsStockage(mouvement), { status: 201 });
   } catch (error) {
-    console.error(`Erreur POST /api/carburant/${idParam}/mouvements:`, error);
-    return NextResponse.json(
-      { error: "Erreur lors de l'ajout du mouvement" },
-      { status: 500 }
-    );
+    return handleApiError(error, "POST /api/carburant/[id]/mouvements", "Erreur lors de l'ajout du mouvement");
   }
 }
