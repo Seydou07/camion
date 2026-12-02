@@ -1,15 +1,21 @@
 {
-  "name": "FleetGuardian - Gestion de flotte",
-  "short_name": "FleetGuardian",
-  "description": "Application professionnelle de gestion de flotte de camions",
+  "name": "ABL - Gestion de flotte",
+  "short_name": "ABL",
+  "description": "Suivi des camions, voyages, carburant, maintenance et rapports d'exploitation",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "display_override": ["standalone", "minimal-ui"],
+  "display_override": [
+    "standalone",
+    "minimal-ui"
+  ],
   "orientation": "any",
-  "background_color": "#F8FAFC",
-  "theme_color": "#0077B6",
-  "categories": ["business", "productivity"],
+  "background_color": "#f6f7f9",
+  "theme_color": "#0b0f14",
+  "categories": [
+    "business",
+    "productivity"
+  ],
   "lang": "fr",
   "dir": "ltr",
   "prefer_related_applications": false,
@@ -42,22 +48,48 @@
   "screenshots": [],
   "shortcuts": [
     {
-      "name": "Dashboard",
-      "short_name": "Dashboard",
+      "name": "Tableau de bord",
+      "short_name": "Accueil",
       "url": "/",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
+      "name": "Nouveau voyage",
+      "short_name": "Voyage",
+      "url": "/voyages?nouveau=1",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
       "name": "Camions",
       "short_name": "Camions",
       "url": "/camions",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     },
     {
-      "name": "Voyages",
-      "short_name": "Voyages",
-      "url": "/voyages",
-      "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }]
+      "name": "Stock pièces",
+      "short_name": "Stock",
+      "url": "/stock",
+      "icons": [
+        {
+          "src": "/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
     }
   ]
 }

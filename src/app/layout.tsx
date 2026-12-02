@@ -1,38 +1,41 @@
 import type { Metadata, Viewport } from "next";
+import { Inter } from "next/font/google";
+import { brand } from "@/config/brand";
 import "./globals.css";
 
 export const viewport: Viewport = {
-  themeColor: "#0077B6",
+  themeColor: "#0b0f14",
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
-  userScalable: false,
+  viewportFit: "cover",
 };
 
 export const metadata: Metadata = {
-  title: "TruckManager - Gestion de flotte de camions",
-  description: "Application professionnelle de gestion de flotte de camions pour entreprise de transport et vente de matériaux",
+  title: `${brand.name} · ${brand.product}`,
+  description: "Suivi des camions, voyages, carburant, maintenance et rapports d'exploitation.",
   manifest: "/manifest.json",
+  appleWebApp: {
+    capable: true,
+    title: brand.name,
+    statusBarStyle: "black-translucent",
+  },
+  icons: {
+    apple: [{ url: "/apple-touch-icon.png", sizes: "180x180" }],
+  },
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter", display: "swap" });
+
+// Applique le thème avant le premier rendu pour éviter le flash blanc en mode sombre.
+const themeScript = `try{if(localStorage.getItem("darkMode")==="true"){document.documentElement.classList.add("dark");document.documentElement.style.colorScheme="dark"}}catch(e){}`;
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="fr">
+    <html lang="fr" className={inter.variable} suppressHydrationWarning>
       <head>
-        <link rel="apple-touch-icon" href="/icon-192.png" />
-        <link rel="apple-touch-icon" sizes="512x512" href="/icon-512.png" />
-        <meta name="apple-mobile-web-app-capable" content="yes" />
-        <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-        <meta name="apple-mobile-web-app-title" content="FleetGuardian" />
-        <meta name="mobile-web-app-capable" content="yes" />
+        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
-      <body className="antialiased">
-        {children}
-      </body>
+      <body className="antialiased">{children}</body>
     </html>
   );
 }
